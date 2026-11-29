@@ -266,15 +266,18 @@ selectedPeriod requested periods =
 
 {- | Ungrouped, depth-collapsed per-account totals for the selected period. The
 top-N / \"Other\" grouping is a presentation concern applied downstream.
+The normalization is identity for debit-normal sides and negation for
+credit-normal sides; reversals must keep their opposite sign.
 -}
 breakdownItemsFor ::
+    (Decimal -> Decimal) ->
     Text ->
     DisplayDepth ->
     Maybe ReportPeriod ->
     [ReportPeriod] ->
     ReportSide ->
     (Text, [BreakdownItem])
-breakdownItemsFor commodity depth selected periods side =
+breakdownItemsFor normalize commodity depth selected periods side =
     case selected of
         Nothing -> ("", [])
         Just period ->
@@ -293,7 +296,7 @@ breakdownItemsFor commodity depth selected periods side =
                                     Just
                                         BreakdownItem
                                             { account = row.prrName.displayFull
-                                            , quantity = abs quantity
+                                            , quantity = normalize quantity
                                             }
                         )
                         side.rows
@@ -308,4 +311,4 @@ breakdownItemsFor commodity depth selected periods side =
                                 ]
                             )
                     ]
-             in (reportPeriodKey period, depthGrouped)
+             in (reportPeriodKey period, filter ((>= 0.000001) . abs . (.quantity)) depthGrouped)

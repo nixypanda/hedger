@@ -104,6 +104,7 @@ computeCashflow
             if available
                 then
                     breakdownItemsFor
+                        negate
                         commodity
                         positiveDepth
                         positivePeriod
@@ -114,6 +115,7 @@ computeCashflow
             if available
                 then
                     breakdownItemsFor
+                        id
                         commodity
                         negativeDepth
                         negativePeriod

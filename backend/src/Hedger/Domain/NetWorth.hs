@@ -124,6 +124,7 @@ computeNetWorth
         points = filter ((`Set.member` dataPeriodKeys) . (.period)) allPoints
         assetsBreakdown =
             breakdownItemsFor
+                id
                 commodity
                 positiveDepth
                 (selectedPeriod positiveReq dataPeriods)
@@ -131,6 +132,7 @@ computeNetWorth
                 assetSide
         liabilitiesBreakdown =
             breakdownItemsFor
+                negate
                 commodity
                 negativeDepth
                 (selectedPeriod negativeReq dataPeriods)

@@ -29,8 +29,13 @@ view :
     -> Element msg
 view config =
     let
+        positiveItems =
+            config.items
+                |> List.indexedMap Tuple.pair
+                |> List.filter (\( _, item ) -> config.value item > 0)
+
         values =
-            List.map (config.value >> abs) config.items
+            List.map (Tuple.second >> config.value) positiveItems
 
         pieData =
             Shape.pie
@@ -96,8 +101,7 @@ view config =
                 ]
 
         indexedSlices =
-            List.map2 Tuple.pair config.items pieData
-                |> List.indexedMap (\index ( item, arc ) -> ( index, item, arc ))
+            List.map2 (\( index, item ) arc -> ( index, item, arc )) positiveItems pieData
 
         ( selectedSlices, unselectedSlices ) =
             List.partition

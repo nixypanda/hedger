@@ -241,16 +241,13 @@ categoryRow :
     Theme
     -> String
     -> Palette
-    -> Decimal
+    -> Float
     -> Int
     -> Bool
     -> { item | account : String, accountType : Maybe AccountType, quantity : Decimal }
     -> Element msg
-categoryRow theme commodity palette total index isHighlighted item =
+categoryRow theme commodity palette totalValue index isHighlighted item =
     let
-        totalValue =
-            Decimal.toFloat total
-
         share =
             if totalValue <= 0 then
                 0
@@ -294,9 +291,12 @@ categoryRow theme commodity palette total index isHighlighted item =
             (Typography.numeric ++ [ Font.color theme.textMuted ])
             (Element.text
                 (Formatting.formatDecimalDisplay commodity item.quantity
-                    ++ " ("
-                    ++ Number.roundedString share 0
-                    ++ "%)"
+                    ++ (if Decimal.toFloat item.quantity < 0 then
+                            ""
+
+                        else
+                            " (" ++ Number.roundedString share 0 ++ "%)"
+                       )
                 )
             )
         ]
@@ -316,6 +316,23 @@ categoryRows :
     -> List (Element msg)
 categoryRows theme config =
     let
+        positiveTotal =
+            config.breakdown.items
+                |> List.map (.quantity >> Decimal.toFloat >> max 0)
+                |> List.sum
+
+        notice =
+            if
+                List.any (.quantity >> Decimal.toFloat >> (\value -> value < 0))
+                    config.breakdown.items
+            then
+                [ Typography.mutedParagraph theme
+                    "Negative balances reduce the net total and are excluded from slices."
+                ]
+
+            else
+                []
+
         topLevel =
             config.breakdown.items
                 |> List.indexedMap
@@ -364,7 +381,7 @@ categoryRows theme config =
                                             (categoryRow theme
                                                 config.commodity
                                                 config.palette
-                                                config.breakdown.total
+                                                positiveTotal
                                                 index
                                                 isHighlighted
                                                 item
@@ -383,7 +400,7 @@ categoryRows theme config =
                             categoryRow theme
                                 config.commodity
                                 config.palette
-                                config.breakdown.total
+                                positiveTotal
                                 index
                                 isHighlighted
                                 item
@@ -423,7 +440,7 @@ categoryRows theme config =
                                         (categoryRow theme
                                             config.commodity
                                             config.palette
-                                            config.breakdown.total
+                                            positiveTotal
                                             nestedIndex
                                             isHighlighted
                                             item
@@ -436,7 +453,7 @@ categoryRows theme config =
             else
                 []
     in
-    topLevel ++ nested
+    notice ++ topLevel ++ nested
 
 
 categoryLabel : String -> String

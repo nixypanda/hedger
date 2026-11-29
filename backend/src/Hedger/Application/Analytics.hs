@@ -375,7 +375,11 @@ categoryBreakdown period items =
 
 groupOther :: [BreakdownItem] -> ([BreakdownItem], [BreakdownItem])
 groupOther items =
-    let sorted = List.sortOn (\item -> (negate item.quantity, item.account)) items
+    let negatives = List.sortOn (.account) (filter ((< 0) . (.quantity)) items)
+        sorted =
+            List.sortOn
+                (\item -> (negate item.quantity, item.account))
+                (filter ((> 0) . (.quantity)) items)
         total = sum (fmap (.quantity) sorted)
         visible item = total > 0 && item.quantity / total >= 0.01
         candidates = filter visible sorted
@@ -389,9 +393,10 @@ groupOther items =
         namedAccounts = Set.fromList (fmap (.account) named)
         others = [item | item <- sorted, not (Set.member item.account namedAccounts)]
         other = sum (fmap (.quantity) others)
+        otherItem = BreakdownItem{account = "Other", quantity = other}
      in if other > 0
-            then (named <> [BreakdownItem{account = "Other", quantity = other}], others)
-            else (named, [])
+            then (named <> [otherItem] <> negatives, others)
+            else (named <> negatives, [])
 
 toActivityBuckets :: ActivityBuckets -> [ActivityBucket]
 toActivityBuckets typed =

@@ -10,6 +10,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
+import Data.Text.IO qualified as TextIO
 import Data.Vector qualified as Vector
 import Network.HTTP.Types (status200, status400, status404, status405, status503)
 import Network.Wai qualified as Wai
@@ -26,7 +27,7 @@ import Hedger.Infrastructure.SnapshotStore (
  )
 import Hedger.Interface.HTTP.Core.Common (toResponseMetadata)
 import Hedger.Runtime.Internal.Server (makeApplication, makeCatalogApplication)
-import Hedger.TestHelpers (configuration, getJson, loadedStore, postJson)
+import Hedger.TestHelpers (configuration, getJson, loadedStore, postJson, withTemporaryJournal)
 
 apiSpec :: TestTree
 apiSpec =
@@ -45,6 +46,7 @@ apiSpec =
             , testCase "cashflow rejects an invalid shared transaction query" $ do
                 app <- getApp
                 invalidCashflowQuery app
+            , testCase "cashflow JSON retains negative categories and a signed total" signedCashflow
             , testCase "asset activity applies the shared transaction query" $ do
                 app <- getApp
                 assetActivityQuery app
@@ -55,6 +57,44 @@ apiSpec =
             , testCase "scopes data and cursors to each ledger" catalogRoutes
             , testCase "one unavailable ledger does not hide a healthy one" partialReadiness
             ]
+
+signedCashflow :: IO ()
+signedCashflow =
+    withTemporaryJournal $ \path -> do
+        TextIO.writeFile (Text.unpack path) reimbursementJournal
+        store <- newSnapshotStore path
+        _ <- reloadSnapshot store
+        let app = makeApplication configuration{journalPath = path} store
+        (Just report, response) <-
+            postJson "/api/v1/cashflow/query" (Aeson.encode (analyticsRequest "")) app
+        assertEqual "status" status200 response.simpleStatus
+        let breakdown = field "expenseBreakdown" report
+        assertEqual "net total" (Just (String "70")) (breakdown >>= field "total")
+        case breakdown >>= field "items" of
+            Just (Array items) -> do
+                let actual =
+                        fmap
+                            (\item -> (field "account" item, field "quantity" item))
+                            (Vector.toList items)
+                assertEqual
+                    "refund is not dropped or made positive"
+                    [ (Just (String "expenses:travel"), Just (String "100"))
+                    , (Just (String "expenses:refund"), Just (String "-30"))
+                    ]
+                    actual
+            _ -> assertFailure "expected signed categories"
+
+reimbursementJournal :: Text
+reimbursementJournal =
+    Text.unlines
+        [ "2024-05-24 Travel"
+        , "    expenses:travel  100 INR"
+        , "    assets:bank"
+        , ""
+        , "2024-05-25 Reimbursement"
+        , "    expenses:refund  -30 INR"
+        , "    assets:bank"
+        ]
 
 metadataRendering :: IO ()
 metadataRendering = do
