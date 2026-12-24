@@ -348,6 +348,22 @@ model these. `Data.Revision.ensureMatching` detects when a refresh produced a
 different revision, which lets paginated screens reset rather than mix rows
 from two journal states.
 
+## Amounts
+
+`Data.Formatting` has three forms:
+
+- **Compact** (`formatBalance`, `formatDecimalDisplay`) — dashboards and lists:
+  two decimals below a thousand, then K/M/B, or K/L/Cr for rupees. The scale is
+  picked after rounding. An amount that would round to zero keeps two significant
+  digits.
+- **Full** (`formatFullAmount`, `formatFullBalance`, `formatFullValue`) — amounts
+  as the ledger holds them: every decimal, at least two and at most 18. A longer
+  tail can only come from a division and is cut to eight decimals.
+- **Rounded** (`formatRoundedBalance`) — converted register amounts: two decimals,
+  or two significant digits for smaller amounts.
+
+An amount displayed as zero has no sign.
+
 ## API boundary
 
 API modules live in `Api/`:

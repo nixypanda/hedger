@@ -1139,7 +1139,14 @@ fullDisplayValue commodity value =
     value.display
         |> List.filter (\amount -> amount.commodity == commodity)
         |> List.head
-        |> Maybe.map Formatting.formatFullBalance
+        |> Maybe.map
+            (\amount ->
+                if List.member amount value.raw then
+                    Formatting.formatFullBalance amount
+
+                else
+                    Formatting.formatRoundedBalance amount
+            )
         |> Maybe.withDefault "—"
 
 

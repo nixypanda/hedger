@@ -873,7 +873,7 @@ detailBalance theme balance =
                 , Common.uiClass "ui-text-ellipsis"
                 , Font.color theme.textMedium
                 ]
-        , Element.text (Formatting.formatBalance balance)
+        , Element.text (Formatting.formatFullBalance balance)
             |> Element.el
                 (Typography.body
                     ++ [ Element.alignRight
