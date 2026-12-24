@@ -15,7 +15,7 @@ import Data.Decimal (Decimal)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (Day)
@@ -217,18 +217,16 @@ assetClassAllocations summaryFor total mappings = fmap allocationFor configuredC
                 if null values
                     then Nothing
                     else Just (sum (fromMaybe 0 <$> values))
-            target = firstJust ((.targetPercentage) <$> matching)
+            targets = mapMaybe (.targetPercentage) matching
          in AssetClassAllocation
                 { assetClass
                 , marketValue = value
                 , currentPercentage = allocationPercentage total value
-                , targetPercentage = Investment.percentageValue <$> target
+                , targetPercentage =
+                    if null targets
+                        then Nothing
+                        else Just (sum (Investment.percentageValue <$> targets))
                 }
-
-firstJust :: [Maybe value] -> Maybe value
-firstJust [] = Nothing
-firstJust (Just value : _) = Just value
-firstJust (Nothing : rest) = firstJust rest
 
 breadcrumbsFor :: Maybe Text -> [InvestmentBreadcrumb]
 breadcrumbsFor Nothing = []

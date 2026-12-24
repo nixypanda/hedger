@@ -187,7 +187,8 @@ investments:
 - Every asset-class mapping requires a qualified `assets:` account prefix.
   Duplicate and component-prefix-overlapping mappings are rejected.
 - `targetPercent` is optional. When any targets are configured, each must be
-  between 0 and 100 and they must total 100.
+  between 0 and 100 and they must total 100. When several mappings share an
+  asset class, their targets are added up.
 
 ## Domain modules
 
