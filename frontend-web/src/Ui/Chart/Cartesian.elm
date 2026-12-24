@@ -14,6 +14,10 @@ import Ui.Common as Common
 import Ui.Theme exposing (Theme)
 
 
+
+-- TYPES
+
+
 type Domain
     = SymmetricAroundZero
     | IncludingBaseline
@@ -67,6 +71,10 @@ type alias Config item msg =
     , domain : Domain
     , series : List (Series item)
     }
+
+
+
+-- VIEW
 
 
 view : Theme -> Config item msg -> Element msg
@@ -230,6 +238,10 @@ view theme config =
     Chart.fixedAxis theme config.formatTick chartLayout ticks y plot
 
 
+
+-- DOMAIN
+
+
 domainRange : Domain -> List (Series item) -> List item -> ( Float, Float )
 domainRange domain series items =
     let
@@ -289,6 +301,10 @@ seriesValues item series =
 
         AreaBetween area ->
             List.filterMap identity [ area.first item, area.second item ]
+
+
+
+-- SEGMENTS
 
 
 lineSegments :

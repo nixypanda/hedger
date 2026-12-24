@@ -49,7 +49,6 @@ data Cadence
     | EveryFiscalYear MonthOfYear
     deriving stock (Eq, Show)
 
--- | A calendar month in @[1, 12]@.
 newtype MonthOfYear = MonthOfYear Int
     deriving stock (Eq, Show)
 
@@ -68,9 +67,7 @@ data ReportPeriod = ReportPeriod
     , end :: Day
     }
 
-{- | Build a period whose interval is ordered: an end before the start is
-clamped up to the start, so @start <= end@ holds for every value.
--}
+-- | An end before the start is clamped up to the start.
 mkReportPeriod :: Text -> Day -> Day -> ReportPeriod
 mkReportPeriod key start end = ReportPeriod{key, start, end = max start end}
 
@@ -128,7 +125,6 @@ periodContaining cadence day =
   where
     lastDayAfter months = addDays (-1) . addGregorianMonthsClip months
 
--- | Every period from the one containing the first day to the one containing the last.
 periodsBetween :: Cadence -> Day -> Day -> [ReportPeriod]
 periodsBetween cadence first final =
     takeWhile
@@ -152,7 +148,6 @@ newtype YearMonth = YearMonth (Integer, Int)
 yearMonthParts :: YearMonth -> (Integer, Int)
 yearMonthParts (YearMonth parts) = parts
 
--- | The first day of the represented month.
 yearMonthStart :: YearMonth -> Day
 yearMonthStart (YearMonth (year, month)) = fromGregorian year month 1
 

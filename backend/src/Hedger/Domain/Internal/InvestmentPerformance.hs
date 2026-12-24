@@ -79,6 +79,8 @@ import Hedger.Domain.Period (
 import Hedger.Domain.Snapshot (Snapshot, throughDay)
 import Hedger.Domain.Xirr qualified as Xirr
 
+-- * Summaries
+
 data InvestmentCompleteness
     = Complete
     | Partial
@@ -105,17 +107,13 @@ data InvestmentFigures = InvestmentFigures
     , warnings :: [InvestmentWarning]
     }
 
-{- | A data-quality condition detected while computing an investment summary.
-The wording shown to a user is a boundary concern; the domain only records the
-structured fact.
--}
+-- | The wording shown to a user is a boundary concern.
 data InvestmentWarning = InvestmentWarning
     { kind :: WarningKind
     , account :: Maybe Text
     }
     deriving stock (Eq, Show)
 
--- | The kind of data-quality gap, carrying the commodity/symbol it concerns.
 data WarningKind
     = -- | No display-commodity price for the symbol (display commodity, symbol).
       MissingPrice Text Text
@@ -170,7 +168,6 @@ summaryRealisedGain = summaryFigure (.realisedGain)
 summaryFees :: InvestmentSummary -> Maybe Decimal
 summaryFees = summaryFigure (.feesPaid)
 
--- | Money put in less money taken out.
 summaryNetContribution :: InvestmentSummary -> Maybe Decimal
 summaryNetContribution = summaryFigure (.netContribution)
 
@@ -206,6 +203,8 @@ summaryCompleteness = \case
             , figures.feesPaid
             , figures.totalProfit
             ]
+
+-- * Performance calculation
 
 data InvestmentRow
     = ChildAccount Text
@@ -319,6 +318,8 @@ summariesOf context scope owned days =
         , Just value <- [holding.market]
         ]
 
+-- * Holdings and flows
+
 -- | What a scope owns on a day, at that day's prices.
 data Holding = Holding
     { figures :: Figures
@@ -425,6 +426,8 @@ isNotable = \case
     Xirr.NoConvergentRate -> True
     Xirr.AmbiguousRates -> True
 
+-- * Accounts and periods
+
 -- | Every account of a scope that held or earned something by a day.
 investmentAccountsAt :: InvestmentPerformanceContext -> Maybe Text -> Day -> [Text]
 investmentAccountsAt context scope day =
@@ -470,6 +473,8 @@ reportPeriods cadence firstDay asOfDay =
         case cadence of
             EveryMonth -> takeLast 24 periods
             EveryFiscalYear _ -> periods
+
+-- * Scopes
 
 validateScope :: Maybe Text -> Either AppError (Maybe Text)
 validateScope requested =

@@ -116,7 +116,6 @@ mkConfig
     assetClassMappings =
         validate Config{..}
 
--- | A TCP port in the valid range.
 newtype Port = Port Int
     deriving stock (Eq, Show)
 

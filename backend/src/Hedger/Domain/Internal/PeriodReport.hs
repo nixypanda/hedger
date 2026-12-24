@@ -66,6 +66,8 @@ import Hedger.Domain.Valuation (
     missingCommodities,
  )
 
+-- * Line items
+
 {- | One period of a two-sided report. Each side is signed in its own normal
 direction, so a net refund or a liability in credit is negative and
 @positive - negative == net@ always holds.
@@ -83,6 +85,8 @@ data BreakdownItem = BreakdownItem
     { account :: Text
     , quantity :: Decimal
     }
+
+-- * Report sides
 
 {- | The rows and per-column totals a calculation projects out of a periodic
 report. A report built for one set of account types can use hledger's own totals
@@ -123,6 +127,8 @@ columnSums :: Int -> [HledgerMultiBalance.MultiBalanceReportRow] -> [Hledger.Mix
 columnSums columnCount =
     List.foldl' (zipWith HledgerAmount.maPlus) (replicate columnCount HledgerAmount.nullmixedamt)
         . fmap (.prrAmounts)
+
+-- * Building a report
 
 periodicBalanceReport ::
     Snapshot ->
@@ -211,6 +217,8 @@ periodicBalanceReport
         -- at the end of its period. The journal holds no later price by then.
         reportedJournal = current.journal{Hledger.jtxns = reportedTransactions}
 
+-- * Periods
+
 {- | From the first posting to the as-of day: the last 24 months, or every year.
 A reader who looks at years expects all of them.
 -}
@@ -256,6 +264,8 @@ periodsWithData snapshot cadence transactions periods
     days = postingDays snapshot transactions
     hasPosting period =
         maybe False (<= reportPeriodEnd period) (Set.lookupGE (reportPeriodStart period) days)
+
+-- * Reading a report
 
 reportTotals :: Text -> ReportSide -> [Conversion Decimal]
 reportTotals commodity side = fmap (conversionFromMixed commodity) side.columns

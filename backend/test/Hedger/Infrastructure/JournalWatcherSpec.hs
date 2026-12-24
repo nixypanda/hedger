@@ -128,19 +128,8 @@ loadsAfterDirectoryCreation =
             changed <- waitForRevisionChange store Nothing
             assertBool "the watcher should load the newly created journal" changed
 
-{- | Regression test for the reloader dying silently on a transient error.
-
-@runReloader@ used to run its whole body (reconcile included) inside a bare
-@forever@ with no exception handler: a watched file or directory vanishing
-mid-reconcile (an editor's atomic-rename) could throw, killing the reloader
-thread outright and leaving the server serving a stale snapshot forever with
-no further warning.
-
-The fix wraps each iteration in 'guardReloaderStep', the exact guard
-'runReloader' uses in production, so this test exercises the guard directly
-rather than trying to force a genuine filesystem race (which would make the
-test flaky by construction). A synchronous exception should be caught,
-logged, and swallowed so the loop can continue.
+{- | Exercises the guard that 'runReloader' uses directly, because forcing a genuine
+filesystem race would make the test flaky by construction.
 -}
 guardReloaderStepSwallowsSynchronousException :: IO ()
 guardReloaderStepSwallowsSynchronousException = do

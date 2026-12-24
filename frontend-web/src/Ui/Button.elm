@@ -13,20 +13,9 @@ module Ui.Button exposing
     , unavailableIconButton
     )
 
-{-| Buttons share one implementation with three axes:
-
-  - `ButtonTone` chooses the semantic colour pairing.
-  - `ButtonWidth` chooses how the button claims horizontal space.
-  - `SubmitState` optionally makes the button busy or disabled.
-
-Action buttons are created with `textButton` / `textButtonWithAttributes` (for
-labelled buttons) or `iconButtonWithTone` (for icon-only buttons). Specialized
-refresh and unavailable helpers remain as dedicated entry points.
-
-`FullWidth` is for a button that owns a column. Do not combine it with sibling
+{-| `FullWidth` is for a button that owns a column. Do not combine it with sibling
 buttons in one row: every fill child would claim the full row and overflow.
 Multi-action rows (for example the query panel) use `ContentWidth`.
-
 -}
 
 import Element exposing (Element)
@@ -49,6 +38,10 @@ import Ui.Icon as Icon exposing (Icon)
 import Ui.Motion as Motion
 import Ui.Theme exposing (Theme)
 import Ui.Typography as Typography
+
+
+
+-- TYPES
 
 
 type SubmitState
@@ -86,6 +79,10 @@ type alias IconButtonConfig msg =
     , onPress : Maybe msg
     , tone : ButtonTone
     }
+
+
+
+-- BUTTONS
 
 
 submittingOrIdle : Bool -> SubmitState
@@ -184,8 +181,7 @@ unavailableButton theme config =
         }
 
 
-{-| An icon-only button that keeps the native title and the accessible name in
-sync. `Nothing` renders the disabled visual and interaction state.
+{-| `Nothing` renders the disabled visual and interaction state.
 -}
 iconButtonWithTone : Theme -> IconButtonConfig msg -> Element msg
 iconButtonWithTone theme config =
@@ -379,6 +375,10 @@ refreshButton theme config =
         }
 
 
+
+-- TEXT BUTTON VIEW
+
+
 type alias TextButtonView msg =
     { tone : ButtonTone
     , width : ButtonWidth
@@ -454,6 +454,10 @@ buttonLabel label trailing =
                 [ Element.el [ Element.centerY ] (Element.text label)
                 , Element.el [ Element.alignRight, Element.centerY ] trailingElement
                 ]
+
+
+
+-- COLOURS
 
 
 type alias ToneColors =
@@ -536,6 +540,10 @@ iconHoverClass tone =
 
         GhostFilled ->
             "ui-hover-selected"
+
+
+
+-- STATE AND ATTRIBUTES
 
 
 isActiveState : Maybe SubmitState -> Bool

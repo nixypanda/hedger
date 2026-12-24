@@ -43,6 +43,10 @@ import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode
 
 
+
+-- REQUESTS
+
+
 type alias AnalyticsRequest =
     { query : String
     , granularity : Granularity
@@ -113,6 +117,10 @@ activityRangeString range =
 
         YearActivity ->
             "year"
+
+
+
+-- REPORT DECODERS
 
 
 netWorthDecoder : Decoder NetWorthResponse
@@ -219,6 +227,10 @@ performanceDecoder =
         |> required "netInvestment" Decimal.decoder
         |> required "netWorth" Decimal.decoder
         |> required "gainLoss" Decimal.decoder
+
+
+
+-- ACTIVITY DECODERS
 
 
 activityBucketDecoder : ActivityKind -> Decoder ActivityBucket

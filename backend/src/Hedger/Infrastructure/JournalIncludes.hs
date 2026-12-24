@@ -67,7 +67,6 @@ matchesGlob glob path =
 spansDirectories :: IncludeGlob -> Bool
 spansDirectories glob = length (splitDirectories glob.pattern) > 1
 
--- | Canonical paths of the files reachable from a root journal.
 journalSources :: FilePath -> IO JournalSources
 journalSources root = Directory.canonicalizePath root >>= visit mempty
 

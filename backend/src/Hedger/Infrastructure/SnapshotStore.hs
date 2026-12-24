@@ -119,7 +119,7 @@ samePublishedState previous next =
             first.revision == second.revision && firstError == secondError
         _ -> False
 
--- | The revision currently published, or @""@ before the first successful load.
+-- | @""@ before the first successful load.
 currentRevision :: SnapshotStore -> IO Text
 currentRevision SnapshotStore{..} = storeRevision <$> readTVarIO storeState
 

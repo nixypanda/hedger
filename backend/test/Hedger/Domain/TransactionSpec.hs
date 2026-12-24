@@ -179,7 +179,6 @@ isCredit p = any ((< 0) . (.aquantity)) (amountsRaw p.pamount)
 
 -- classificationFor laws
 
--- | The classification that each intent's generated transaction must receive.
 intentClassification :: Intent -> TransactionClassification
 intentClassification intent = case intent of
     ExpenseIntent -> TransactionExpense
@@ -212,15 +211,12 @@ genClassificationTransaction =
 isDebit :: Hledger.Posting -> Bool
 isDebit p = any ((> 0) . (.aquantity)) (amountsRaw p.pamount)
 
--- | Postings with a negative quantity; mirrors the domain's internal creditsFor.
 creditPostings :: Hledger.Transaction -> [Hledger.Posting]
 creditPostings = filter isCredit . (.tpostings)
 
--- | Postings with a positive quantity; mirrors the domain's internal debitsFor.
 debitPostings :: Hledger.Transaction -> [Hledger.Posting]
 debitPostings tx = filter isDebit tx.tpostings
 
--- | Does any posting's inferred account satisfy the predicate?
 anyPostingAccount :: [Hledger.AccountType] -> [Hledger.Posting] -> Bool
 anyPostingAccount types =
     any ((`elem` fmap Just types) . accountTypeOf (mkSnapshot []) . (.paccount))

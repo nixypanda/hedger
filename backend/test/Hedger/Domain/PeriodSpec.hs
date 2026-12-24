@@ -148,7 +148,6 @@ monthStartSameMonth =
         (year, month) === (startYear, startMonth)
         startDom === 1
 
--- | The first day of the calendar month immediately following the given day.
 nextMonthFirstDay :: Day -> Day
 nextMonthFirstDay day =
     let (year, month, _) = toGregorian day

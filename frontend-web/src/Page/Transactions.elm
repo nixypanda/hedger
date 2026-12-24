@@ -315,8 +315,6 @@ setDraft draft (Model data) =
     Model { data | draft = DraftQuery draft }
 
 
-{-| Apply the (trimmed) draft as a new query, blanking the current window.
--}
 applyDraft : Model -> ( Model, Request )
 applyDraft (Model data) =
     let
@@ -355,9 +353,7 @@ receive request result (Model data) =
         }
 
 
-{-| Selection is validated against the visible window: only rows present in the
-current window can be selected, and an outsider leaves the prior selection
-untouched.
+{-| A row outside the visible window leaves the prior selection untouched.
 -}
 select : Transaction -> Model -> Model
 select transaction (Model data) =

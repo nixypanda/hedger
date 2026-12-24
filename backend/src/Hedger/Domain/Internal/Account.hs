@@ -4,7 +4,6 @@ module Hedger.Domain.Internal.Account (
     parseDisplayDepth,
 ) where
 
--- | A depth to collapse account names to. Bounded to the four supported levels.
 data DisplayDepth
     = Depth1
     | Depth2

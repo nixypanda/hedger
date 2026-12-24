@@ -288,9 +288,6 @@ queryFilterContainmentProperty = property $ do
             failure
         Right transactions -> pure transactions
 
-{- | The empty query is hledger's @Any@ and returns every transaction in the
-snapshot, ignoring order.
--}
 emptyQueryIsFullViewProperty :: Property
 emptyQueryIsFullViewProperty = property $ do
     snapshot <- forAll genSnapshot
@@ -311,9 +308,6 @@ emptyQueryIsFullViewProperty = property $ do
             failure
         Right page -> pure page
 
-{- | A query longer than the domain limit is rejected before hledger ever sees
-it, regardless of its contents.
--}
 overLongQueryRejectedProperty :: Property
 overLongQueryRejectedProperty = property $ do
     rawQuery <- forAll genOverLongQuery
@@ -322,13 +316,12 @@ overLongQueryRejectedProperty = property $ do
 genOverLongQuery :: Gen Text.Text
 genOverLongQuery = Text.pack <$> Gen.list (Range.linear 2049 4096) Gen.alphaNum
 
--- | Multiset equality for transactions, which have 'Eq' but not 'Ord'.
+-- | Transactions have 'Eq' but not 'Ord', so they cannot be sorted first.
 isSameTransactionBag :: [Hledger.Transaction] -> [Hledger.Transaction] -> Bool
 isSameTransactionBag left right =
     length left == length right
         && null (List.foldl' (flip List.delete) left right)
 
--- | The page size used to request an unpaginated view of a generated snapshot.
 fullViewLimit :: PageLimit
 fullViewLimit = maximumPageLimit
 
