@@ -15,6 +15,7 @@ import Hedger.Domain.Error (AppError)
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.InvestmentPerformance qualified as Performance
 import Hedger.Interface.HTTP.Core.Common (
+    Money,
     ResponseMetadata,
     decimalText,
     granularityText,
@@ -146,30 +147,32 @@ toResponse report =
         , displayCommodity = report.displayCommodity
         , granularity = granularityText report.granularity
         , accountPrefix = report.accountPrefix
-        , summary = toSummary report.summary
-        , timeline = fmap toPoint report.timeline
+        , summary = toSummary money report.summary
+        , timeline = fmap (toPoint money) report.timeline
         , breadcrumbs = fmap toBreadcrumb report.breadcrumbs
-        , children = fmap toChild report.children
-        , assetClassAllocations = fmap toAssetClassAllocation report.assetClassAllocations
+        , children = fmap (toChild money) report.children
+        , assetClassAllocations = fmap (toAssetClassAllocation money) report.assetClassAllocations
         , warnings = fmap toWarning report.warnings
         }
+  where
+    money = moneyText report.negligible
 
-toSummary :: Performance.InvestmentSummary -> InvestmentSummaryDto
-toSummary value =
+toSummary :: Money -> Performance.InvestmentSummary -> InvestmentSummaryDto
+toSummary money value =
     InvestmentSummaryDto
-        { marketValue = moneyText <$> Performance.summaryMarketValue value
-        , purchaseCost = moneyText <$> Performance.summaryPurchaseCost value
-        , gainLoss = moneyText <$> Performance.summaryGainLoss value
+        { marketValue = money <$> Performance.summaryMarketValue value
+        , purchaseCost = money <$> Performance.summaryPurchaseCost value
+        , gainLoss = money <$> Performance.summaryGainLoss value
         , xirr = decimalText <$> Performance.summaryXirr value
-        , attributedIncome = moneyText <$> Performance.summaryAttributedIncome value
-        , realisedGain = moneyText <$> Performance.summaryRealisedGain value
-        , totalProfit = moneyText <$> Performance.summaryTotalProfit value
+        , attributedIncome = money <$> Performance.summaryAttributedIncome value
+        , realisedGain = money <$> Performance.summaryRealisedGain value
+        , totalProfit = money <$> Performance.summaryTotalProfit value
         , completeness = investmentCompletenessText (Performance.summaryCompleteness value)
         }
 
-toPoint :: Investments.InvestmentPoint -> InvestmentPointDto
-toPoint value =
-    let summary = toSummary value.summary
+toPoint :: Money -> Investments.InvestmentPoint -> InvestmentPointDto
+toPoint money value =
+    let summary = toSummary money value.summary
      in InvestmentPointDto
             { period = value.period
             , startDate = value.startDate
@@ -186,22 +189,22 @@ toPoint value =
 toBreadcrumb :: Investments.InvestmentBreadcrumb -> InvestmentBreadcrumbDto
 toBreadcrumb value = InvestmentBreadcrumbDto{account = value.account, label = value.label}
 
-toChild :: Investments.InvestmentChild -> InvestmentChildDto
-toChild value =
+toChild :: Money -> Investments.InvestmentChild -> InvestmentChildDto
+toChild money value =
     InvestmentChildDto
         { account = value.account
         , label = value.label
-        , summary = toSummary value.summary
+        , summary = toSummary money value.summary
         , hasChildren = value.hasChildren
         , assetClass = assetClassText value.assetClass
         , allocationPercentage = decimalText <$> value.allocationPercentage
         }
 
-toAssetClassAllocation :: Investments.AssetClassAllocation -> AssetClassAllocationDto
-toAssetClassAllocation value =
+toAssetClassAllocation :: Money -> Investments.AssetClassAllocation -> AssetClassAllocationDto
+toAssetClassAllocation money value =
     AssetClassAllocationDto
         { assetClass = assetClassText value.assetClass
-        , marketValue = moneyText <$> value.marketValue
+        , marketValue = money <$> value.marketValue
         , currentPercentage = decimalText <$> value.currentPercentage
         , targetPercentage = decimalText <$> value.targetPercentage
         }

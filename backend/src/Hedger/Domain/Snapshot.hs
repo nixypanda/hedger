@@ -6,6 +6,7 @@ module Hedger.Domain.Snapshot (
     postedThrough,
     postedOn,
     accountTypeOf,
+    hasOwnPostingDates,
     isCurrency,
 ) where
 
@@ -25,6 +26,8 @@ import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Posting qualified as HledgerPosting
 import Hledger.Data.Types qualified as Hledger
 
+import Hedger.Domain.Internal.Currency (isCurrencyCode)
+
 data Snapshot = Snapshot
     { journal :: Hledger.Journal
     , transactions :: [Hledger.Transaction]
@@ -36,6 +39,8 @@ data Snapshot = Snapshot
     , pricedSince :: Map Hledger.CommoditySymbol Day
     , entryDays :: Set Day
     -- ^ Every posting date and market price date.
+    , ownPostingDates :: Set Integer
+    -- ^ Index of every transaction with a posting dated differently from it.
     }
 
 -- | Derive every journal-dependent view when the snapshot is constructed.
@@ -48,10 +53,16 @@ mkSnapshot source revision =
         , revision = revision
         , accountTypes
         , moneySince =
-            Map.fromListWith min (heldAsCash <> [(money, day) | (_, money, day) <- prices])
+            Map.fromListWith min (heldAsMoney <> [(money, day) | (_, money, day) <- prices])
         , pricedSince = Map.fromListWith min [(priced, day) | (priced, _, day) <- prices]
         , entryDays =
             Set.fromList (fmap fst datedPostings <> fmap (.pddate) source.jpricedirectives)
+        , ownPostingDates =
+            Set.fromList
+                [ transaction.tindex
+                | transaction <- records
+                , any ((/= transaction.tdate) . postedOn transaction) transaction.tpostings
+                ]
         }
   where
     records = source.jtxns
@@ -65,11 +76,15 @@ mkSnapshot source revision =
             Map.fromSet
                 (HledgerJournal.journalAccountType source)
                 (Set.fromList (fmap ((.paccount) . snd) datedPostings))
-    heldAsCash =
+    -- Shares borrowed on margin are owed as well, so a debt only counts in a
+    -- commodity that could be money.
+    heldAsMoney =
         [ (amount.acommodity, day)
         | (day, posting) <- datedPostings
-        , Map.lookup posting.paccount accountTypes == Just Hledger.Cash
+        , Just kind <- [Map.lookup posting.paccount accountTypes]
+        , kind `elem` [Hledger.Cash, Hledger.Liability]
         , amount <- HledgerAmount.amountsRaw posting.pamount
+        , kind == Hledger.Cash || isCurrencyCode amount.acommodity
         , amount.aquantity /= 0
         ]
     -- Each priced commodity with the commodity of its price. Costs that hledger
@@ -136,6 +151,13 @@ posting to be linked to its transaction.
 postedOn :: Hledger.Transaction -> Hledger.Posting -> Day
 postedOn transaction posting = fromMaybe transaction.tdate posting.pdate
 
+{- | Whether a posting of this transaction carries another date than its own, which
+few do. Its remaining transactions fall in a period as a whole.
+-}
+hasOwnPostingDates :: Snapshot -> Hledger.Transaction -> Bool
+hasOwnPostingDates snapshot transaction =
+    transaction.tindex `Set.member` snapshot.ownPostingDates
+
 accountTreeFrom :: [Hledger.Transaction] -> Hledger.Account Hledger.BalanceData
 accountTreeFrom transactions =
     HledgerAccount.accountFromPostings
@@ -160,7 +182,8 @@ isCurrency snapshot commodity =
         || (commodity `Map.notMember` snapshot.pricedSince && isKnownCurrency)
   where
     isKnownCurrency =
-        isJust (HledgerCurrency.currencyCodeToSymbol commodity)
+        isCurrencyCode commodity
+            || isJust (HledgerCurrency.currencyCodeToSymbol commodity)
             || isJust (HledgerCurrency.currencySymbolToCode commodity)
 
 instance Show Snapshot where

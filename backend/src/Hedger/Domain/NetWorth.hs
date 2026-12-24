@@ -20,7 +20,7 @@ import Data.Time (Day)
 
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
 import Hedger.Domain.Internal.NetWorth (assetLiabilityPeriodicReport, gainPeriodicReport)
 import Hedger.Domain.Internal.PeriodReport (
     BreakdownItem (..),
@@ -128,6 +128,7 @@ computeNetWorth
         assetsBreakdown =
             breakdownItemsFor
                 id
+                (negligibleIn snapshot commodity)
                 commodity
                 positiveDepth
                 (selectedPeriod positiveReq dataPeriods)
@@ -136,6 +137,7 @@ computeNetWorth
         liabilitiesBreakdown =
             breakdownItemsFor
                 negate
+                (negligibleIn snapshot commodity)
                 commodity
                 negativeDepth
                 (selectedPeriod negativeReq dataPeriods)

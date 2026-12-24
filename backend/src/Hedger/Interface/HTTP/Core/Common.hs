@@ -4,6 +4,7 @@ module Hedger.Interface.HTTP.Core.Common (
     accountTypeText,
     commodityQuantities,
     decimalText,
+    Money,
     moneyText,
     valuedQuantities,
     granularityText,
@@ -119,23 +120,26 @@ commodityAmounts = HledgerAmount.amountsRaw . HledgerAmount.mixedAmountStripCost
 decimalText :: Decimal -> Text
 decimalText = Text.pack . show
 
--- | A computed amount of money. What the domain treats as dust reads as zero.
-moneyText :: Decimal -> Text
-moneyText amount
-    | abs amount < Account.negligibleQuantity = "0"
+-- | How a report writes an amount of its display commodity.
+type Money = Decimal -> Text
+
+-- | A computed amount, where less than the given dust reads as zero.
+moneyText :: Decimal -> Money
+moneyText negligible amount
+    | abs amount < negligible = "0"
     | otherwise = decimalText amount
 
 {- | The components of an amount valued in the display commodity. Components that
 could not be converted are raw quantities and keep their digits.
 -}
-valuedQuantities :: Text -> Hledger.MixedAmount -> [CommodityQuantity]
-valuedQuantities displayCommodity = fmap projected . commodityAmounts
+valuedQuantities :: Decimal -> Text -> Hledger.MixedAmount -> [CommodityQuantity]
+valuedQuantities negligible displayCommodity = fmap projected . commodityAmounts
   where
     projected amount
         | amount.acommodity == displayCommodity =
             CommodityQuantity
                 { commodity = displayCommodity
-                , quantity = moneyText amount.aquantity
+                , quantity = moneyText negligible amount.aquantity
                 }
         | otherwise = toCommodityQuantity amount
 

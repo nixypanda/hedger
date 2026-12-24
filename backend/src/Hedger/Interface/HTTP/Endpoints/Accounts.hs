@@ -4,6 +4,7 @@ module Hedger.Interface.HTTP.Endpoints.Accounts (
 ) where
 
 import Data.Aeson (FromJSON, ToJSON)
+import Data.Decimal (Decimal)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (Day)
@@ -171,11 +172,13 @@ toAccountsTree value =
     AccountsTreeResponse
         { metadata = toResponseMetadata value.metadata
         , displayCommodity = value.displayCommodity
-        , accounts = toAccountNode value.displayCommodity value.metadata.asOfDay <$> value.accounts
+        , accounts =
+            toAccountNode value.negligible value.displayCommodity value.metadata.asOfDay
+                <$> value.accounts
         }
 
-toAccountNode :: Text -> Day -> AccountTreeNode -> AccountNodeDto
-toAccountNode displayCommodity valuationDate account =
+toAccountNode :: Decimal -> Text -> Day -> AccountTreeNode -> AccountNodeDto
+toAccountNode negligible displayCommodity valuationDate account =
     AccountNodeDto
         { path = account.path
         , name = account.name
@@ -183,17 +186,17 @@ toAccountNode displayCommodity valuationDate account =
         , hasChildren = account.hasChildren
         , directBalances = commodityQuantities account.directBalances
         , subtreeBalances = commodityQuantities account.subtreeBalances
-        , valuation = valuationDto displayCommodity valuationDate account.valuation
-        , children = toAccountNode displayCommodity valuationDate <$> account.children
+        , valuation = valuationDto negligible displayCommodity valuationDate account.valuation
+        , children = toAccountNode negligible displayCommodity valuationDate <$> account.children
         }
 
-valuationDto :: Text -> Day -> Account.ValuedBalances -> AccountValuationDto
-valuationDto displayCommodity valuationDate valued =
+valuationDto :: Decimal -> Text -> Day -> Account.ValuedBalances -> AccountValuationDto
+valuationDto negligible displayCommodity valuationDate valued =
     AccountValuationDto
         { asOf = valuationDate
         , commodity = displayCommodity
-        , directBalances = valuedQuantities displayCommodity valued.directBalance
-        , subtreeBalances = valuedQuantities displayCommodity valued.subtreeBalance
+        , directBalances = valuedQuantities negligible displayCommodity valued.directBalance
+        , subtreeBalances = valuedQuantities negligible displayCommodity valued.subtreeBalance
         , completeness = valuationCompletenessText valued.completeness
         }
 
@@ -202,15 +205,17 @@ toAccountRegisterResponse value =
     AccountRegisterResponse
         { metadata = toResponseMetadata value.metadata
         , displayCommodity = value.displayCommodity
-        , entries = toRegisterEntries value.displayCommodity value.entries
+        , entries = toRegisterEntries value.negligible value.displayCommodity value.entries
         , nextCursor = value.nextCursor
         }
 
-toRegisterEntries :: Text -> [RegisterEntry] -> [RegisterEntryDto]
-toRegisterEntries displayCommodity = fmap (toRegisterEntry displayCommodity)
+toRegisterEntries :: Decimal -> Text -> [RegisterEntry] -> [RegisterEntryDto]
+toRegisterEntries negligible displayCommodity =
+    fmap (toRegisterEntry negligible displayCommodity)
 
-toRegisterEntry :: Text -> RegisterEntry -> RegisterEntryDto
+toRegisterEntry :: Decimal -> Text -> RegisterEntry -> RegisterEntryDto
 toRegisterEntry
+    negligible
     displayCommodity
     RegisterEntry
         { rawItem = raw
@@ -221,17 +226,17 @@ toRegisterEntry
             { date = valuedTransaction.tdate
             , description = valuedTransaction.tdescription
             , account = Text.intercalate ", " matchedAccounts
-            , amount = valueDto displayCommodity rawAmount valuedAmount
-            , balance = valueDto displayCommodity rawBalance valuedBalance
+            , amount = valueDto negligible displayCommodity rawAmount valuedAmount
+            , balance = valueDto negligible displayCommodity rawBalance valuedBalance
             }
       where
         (_, valuedTransaction, _, _, rawAmount, rawBalance) = raw
         (_, _, _, _, valuedAmount, valuedBalance) = valued
 
-valueDto :: Text -> Hledger.MixedAmount -> Hledger.MixedAmount -> RegisterValueDto
-valueDto displayCommodity rawAmount valuedAmount =
+valueDto :: Decimal -> Text -> Hledger.MixedAmount -> Hledger.MixedAmount -> RegisterValueDto
+valueDto negligible displayCommodity rawAmount valuedAmount =
     RegisterValueDto
         { raw = commodityQuantities rawAmount
-        , display = valuedQuantities displayCommodity valuedAmount
+        , display = valuedQuantities negligible displayCommodity valuedAmount
         , completeness = projectedCompletenessText displayCommodity valuedAmount
         }

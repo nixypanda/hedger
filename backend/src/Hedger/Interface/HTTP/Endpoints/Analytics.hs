@@ -26,6 +26,7 @@ import Hedger.Domain.ActivityEvent (
  )
 import Hedger.Domain.Error (AppError (..))
 import Hedger.Interface.HTTP.Core.Common (
+    Money,
     ResponseMetadata,
     accountTypeText,
     decimalText,
@@ -289,16 +290,18 @@ toNetWorth report =
         { metadata = toResponseMetadata report.metadata
         , displayCommodity = report.displayCommodity
         , granularity = granularityText report.granularity
-        , netWorth = toKpi report.netWorthKpi
-        , assets = toKpi report.assetsKpi
-        , liabilities = toKpi report.liabilitiesKpi
-        , timeline = fmap toTimeline report.timeline
-        , assetsBreakdown = toBreakdown report.classifier report.assetsBreakdown
-        , liabilitiesBreakdown = toBreakdown report.classifier report.liabilitiesBreakdown
-        , performance = fmap toPerformance report.performance
+        , netWorth = toKpi money report.netWorthKpi
+        , assets = toKpi money report.assetsKpi
+        , liabilities = toKpi money report.liabilitiesKpi
+        , timeline = fmap (toTimeline money) report.timeline
+        , assetsBreakdown = toBreakdown money report.classifier report.assetsBreakdown
+        , liabilitiesBreakdown = toBreakdown money report.classifier report.liabilitiesBreakdown
+        , performance = fmap (toPerformance money) report.performance
         , incompletePeriods = report.incompletePeriods
         , warnings = fmap renderWarning report.warnings
         }
+  where
+    money = moneyText report.negligible
 
 toCashflow :: Analytics.CashflowReport -> CashflowResponse
 toCashflow report =
@@ -309,11 +312,13 @@ toCashflow report =
         , totalCount = report.totalCount
         , filteredCount = report.filteredCount
         , timelineAvailable = report.timelineAvailable
-        , timeline = fmap toTimeline report.timeline
-        , incomeBreakdown = toBreakdown report.classifier report.incomeBreakdown
-        , expenseBreakdown = toBreakdown report.classifier report.expenseBreakdown
+        , timeline = fmap (toTimeline money) report.timeline
+        , incomeBreakdown = toBreakdown money report.classifier report.incomeBreakdown
+        , expenseBreakdown = toBreakdown money report.classifier report.expenseBreakdown
         , warnings = fmap renderWarning report.warnings
         }
+  where
+    money = moneyText report.negligible
 
 toActivity :: Analytics.ActivityReport -> ActivityResponse
 toActivity report =
@@ -324,27 +329,29 @@ toActivity report =
         , range = activityRangeText report.range
         , period = report.period
         , fiscalYearStartMonth = report.fiscalYearStartMonth
-        , buckets = fmap (toActivityBucket report.kind report.classifier) report.buckets
+        , buckets = fmap (toActivityBucket money report.kind report.classifier) report.buckets
         , warnings = fmap renderWarning report.warnings <> fmap renderActivityIssue report.issues
         }
+  where
+    money = moneyText report.negligible
 
-toKpi :: Analytics.Kpi -> KpiDto
-toKpi value =
+toKpi :: Money -> Analytics.Kpi -> KpiDto
+toKpi money value =
     KpiDto
-        { value = moneyText value.value
-        , absoluteChange = moneyText <$> value.absoluteChange
+        { value = money value.value
+        , absoluteChange = money <$> value.absoluteChange
         , percentageChange = decimalText <$> value.percentageChange
-        , trend = moneyText <$> value.trend
+        , trend = money <$> value.trend
         }
 
-toTimeline :: Analytics.TimelinePoint -> TimelinePointDto
-toTimeline value =
+toTimeline :: Money -> Analytics.TimelinePoint -> TimelinePointDto
+toTimeline money value =
     TimelinePointDto
         { period = value.period
         , startDate = value.startDate
-        , positive = moneyText value.positive
-        , negative = moneyText value.negative
-        , net = moneyText value.net
+        , positive = money value.positive
+        , negative = money value.negative
+        , net = money value.net
         , completeness =
             if Set.null value.missing
                 then "complete"
@@ -352,75 +359,85 @@ toTimeline value =
         , missingCommodities = Set.toAscList value.missing
         }
 
-toBreakdown :: LedgerClassifier -> Analytics.CategoryBreakdown -> CategoryBreakdownDto
-toBreakdown classifier value =
+toBreakdown :: Money -> LedgerClassifier -> Analytics.CategoryBreakdown -> CategoryBreakdownDto
+toBreakdown money classifier value =
     CategoryBreakdownDto
         { period = value.period
-        , total = moneyText value.total
-        , items = fmap (toBreakdownItem classifier) value.items
-        , otherItems = fmap (toBreakdownItem classifier) value.otherItems
+        , total = money value.total
+        , items = fmap (toBreakdownItem money classifier) value.items
+        , otherItems = fmap (toBreakdownItem money classifier) value.otherItems
         }
 
-toBreakdownItem :: LedgerClassifier -> Analytics.BreakdownItem -> BreakdownItemDto
-toBreakdownItem classifier value =
+toBreakdownItem :: Money -> LedgerClassifier -> Analytics.BreakdownItem -> BreakdownItemDto
+toBreakdownItem money classifier value =
     BreakdownItemDto
         { account = value.account
         , accountType = accountTypeText <$> classifier.accountType value.account
-        , quantity = moneyText value.quantity
+        , quantity = money value.quantity
         }
 
-toPerformance :: Analytics.PerformancePoint -> PerformancePointDto
-toPerformance value =
+toPerformance :: Money -> Analytics.PerformancePoint -> PerformancePointDto
+toPerformance money value =
     PerformancePointDto
         { period = value.period
         , startDate = value.startDate
-        , netInvestment = moneyText value.netInvestment
-        , netWorth = moneyText value.netWorth
-        , gainLoss = moneyText value.gainLoss
+        , netInvestment = money value.netInvestment
+        , netWorth = money value.netWorth
+        , gainLoss = money value.gainLoss
         }
 
 toActivityBucket ::
+    Money ->
     Analytics.ActivityKind ->
     LedgerClassifier ->
     Analytics.ActivityBucket ->
     ActivityBucketDto
-toActivityBucket kind classifier value =
+toActivityBucket money kind classifier value =
     ActivityBucketDto
         { key = value.key
         , startDate = value.startDate
-        , total = moneyText value.total
-        , increase = moneyText value.increase
-        , decrease = moneyText value.decrease
-        , reallocated = moneyText value.reallocated
-        , posted = moneyText value.posted
-        , reversed = moneyText value.reversed
+        , total = money value.total
+        , increase = money value.increase
+        , decrease = money value.decrease
+        , reallocated = money value.reallocated
+        , posted = money value.posted
+        , reversed = money value.reversed
         , borrowed = debtAmount value.increase
         , repaid = debtAmount (value.decrease - value.forgiven - value.borrowingReversed)
-        , forgiven = moneyText value.forgiven
-        , borrowingReversed = moneyText value.borrowingReversed
+        , forgiven = money value.forgiven
+        , borrowingReversed = money value.borrowingReversed
         , netDebtMovement = debtAmount (value.increase - value.decrease)
-        , categories = fmap (toBreakdownItem classifier) value.categories
-        , directions = fmap (toDirectionBreakdown classifier) value.directions
-        , events = fmap toActivityEvent value.events
+        , categories = fmap (toBreakdownItem money classifier) value.categories
+        , directions = fmap (toDirectionBreakdown money classifier) value.directions
+        , events = fmap (toActivityEvent money) value.events
         , transactions = fmap (toTransactionDto classifier) value.transactions
         }
   where
     debtAmount amount =
-        moneyText $ case kind of
+        money $ case kind of
             Analytics.LiabilityActivity -> amount
             _ -> 0
 
-toActivityEvent :: Analytics.ActivityEvent -> ActivityEventDto
-toActivityEvent event =
+toActivityEvent :: Money -> Analytics.ActivityEvent -> ActivityEventDto
+toActivityEvent money event =
     case event of
         Analytics.AssetEvent movement ->
             case movement of
                 Analytics.Acquired account quantity ->
-                    simpleEvent "acquired" (assetAccountName account) (positiveAmountValue quantity)
+                    simpleEvent
+                        money
+                        "acquired"
+                        (assetAccountName account)
+                        (positiveAmountValue quantity)
                 Analytics.Disposed account quantity ->
-                    simpleEvent "disposed" (assetAccountName account) (positiveAmountValue quantity)
+                    simpleEvent
+                        money
+                        "disposed"
+                        (assetAccountName account)
+                        (positiveAmountValue quantity)
                 Analytics.Transferred from outgoing to incoming ->
                     linkedEvent
+                        money
                         "transferred"
                         (assetAccountName from)
                         (positiveAmountValue outgoing)
@@ -430,16 +447,19 @@ toActivityEvent event =
             case movement of
                 Analytics.Borrowed account quantity ->
                     simpleEvent
+                        money
                         "borrowed"
                         (liabilityAccountName account)
                         (positiveAmountValue quantity)
                 Analytics.Repaid account quantity ->
                     simpleEvent
+                        money
                         "repaid"
                         (liabilityAccountName account)
                         (positiveAmountValue quantity)
                 Analytics.Refinanced old repaid new borrowed ->
                     linkedEvent
+                        money
                         "refinanced"
                         (liabilityAccountName old)
                         (positiveAmountValue repaid)
@@ -447,57 +467,62 @@ toActivityEvent event =
                         (positiveAmountValue borrowed)
                 Analytics.Forgiven account quantity ->
                     simpleEvent
+                        money
                         "forgiven"
                         (liabilityAccountName account)
                         (positiveAmountValue quantity)
                 Analytics.BorrowingReversed account quantity ->
                     simpleEvent
+                        money
                         "borrowing_reversed"
                         (liabilityAccountName account)
                         (positiveAmountValue quantity)
         Analytics.IncomeEvent account change ->
-            flowEvent "income" (incomeAccountName account) change
+            flowEvent money "income" (incomeAccountName account) change
         Analytics.ExpenseEvent account change ->
-            flowEvent "expense" (expenseAccountName account) change
+            flowEvent money "expense" (expenseAccountName account) change
 
-simpleEvent :: Text -> Text -> Decimal -> ActivityEventDto
-simpleEvent effect account quantity =
+simpleEvent :: Money -> Text -> Text -> Decimal -> ActivityEventDto
+simpleEvent money effect account quantity =
     ActivityEventDto
         { effect
         , account = Just account
         , source = Nothing
         , destination = Nothing
-        , amount = Just (moneyText quantity)
+        , amount = Just (money quantity)
         , sourceAmount = Nothing
         , destinationAmount = Nothing
         }
 
-linkedEvent :: Text -> Text -> Decimal -> Text -> Decimal -> ActivityEventDto
-linkedEvent effect from outgoing to incoming =
+linkedEvent :: Money -> Text -> Text -> Decimal -> Text -> Decimal -> ActivityEventDto
+linkedEvent money effect from outgoing to incoming =
     ActivityEventDto
         { effect
         , account = Nothing
         , source = Just from
         , destination = Just to
         , amount = Nothing
-        , sourceAmount = Just (moneyText outgoing)
-        , destinationAmount = Just (moneyText incoming)
+        , sourceAmount = Just (money outgoing)
+        , destinationAmount = Just (money incoming)
         }
 
-flowEvent :: Text -> Text -> Analytics.FlowChange -> ActivityEventDto
-flowEvent kind account change =
+flowEvent :: Money -> Text -> Text -> Analytics.FlowChange -> ActivityEventDto
+flowEvent money kind account change =
     case change of
         Analytics.Posted quantity ->
-            simpleEvent (kind <> "_posted") account (positiveAmountValue quantity)
+            simpleEvent money (kind <> "_posted") account (positiveAmountValue quantity)
         Analytics.Reversed quantity ->
-            simpleEvent (kind <> "_reversed") account (positiveAmountValue quantity)
+            simpleEvent money (kind <> "_reversed") account (positiveAmountValue quantity)
 
 toDirectionBreakdown ::
-    LedgerClassifier -> Analytics.DirectionBreakdown -> DirectionBreakdownDto
-toDirectionBreakdown classifier value =
+    Money ->
+    LedgerClassifier ->
+    Analytics.DirectionBreakdown ->
+    DirectionBreakdownDto
+toDirectionBreakdown money classifier value =
     DirectionBreakdownDto
         { direction = directionText value.direction
-        , categories = fmap (toBreakdownItem classifier) value.categories
+        , categories = fmap (toBreakdownItem money classifier) value.categories
         }
 
 directionText :: Analytics.ActivityDirection -> Text

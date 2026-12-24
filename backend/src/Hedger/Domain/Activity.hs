@@ -70,7 +70,7 @@ import Hedger.Domain.Period (
     yearMonthMonth,
     yearMonthStart,
  )
-import Hedger.Domain.Snapshot (Snapshot, postedOn, throughDay)
+import Hedger.Domain.Snapshot (Snapshot, hasOwnPostingDates, postedOn, throughDay)
 import Hedger.Domain.Valuation (conversionMissing, conversionValue)
 
 data ActivityKind
@@ -199,16 +199,14 @@ computeActivity snapshot filtered asOfDay commodity activityKind activityRange d
     -- decide whether it touches the period.
     touchesPeriod transaction =
         within transaction.tdate
-            || any (maybe False within . (.pdate)) transaction.tpostings
+            || hasOwnPostingDates snapshot transaction
+                && any (maybe False within . (.pdate)) transaction.tpostings
     classified =
         classifyTransactionsFor
             (eventGroup activityKind)
             (throughDay asOfDay snapshot)
             commodity
-            ( filter
-                (\transaction -> touchesPeriod transaction && isCounted transaction)
-                filtered
-            )
+            (filter (\transaction -> touchesPeriod transaction && isCounted transaction) filtered)
     inPeriod =
         [ (transaction, filter (\event -> within event.date && event.date <= asOfDay) dated)
         | (transaction, dated, _) <- classified

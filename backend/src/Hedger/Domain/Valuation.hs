@@ -161,7 +161,6 @@ completeDecimal commodity amount
             | item <-
                 HledgerAmount.amountsRaw
                     (HledgerAmount.filterMixedAmountByCommodity commodity amount)
-            , abs item.aquantity >= negligibleQuantity
             ]
 
 commodityQuantity :: Text -> Hledger.MixedAmount -> Decimal

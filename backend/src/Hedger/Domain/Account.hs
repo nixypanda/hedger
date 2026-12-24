@@ -6,6 +6,7 @@ module Hedger.Domain.Account (
     atDepth,
     displayDepthValue,
     mkValuationContext,
+    negligibleIn,
     negligibleQuantity,
     parseDisplayDepth,
     valueAt,
@@ -13,7 +14,8 @@ module Hedger.Domain.Account (
     valuationCompleteness,
 ) where
 
-import Data.Decimal (Decimal)
+import Data.Decimal (Decimal, DecimalRaw (Decimal))
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Time (Day)
 
@@ -24,6 +26,7 @@ import Hledger.Data.Types qualified as Hledger
 import Hledger.Data.Valuation qualified as HledgerValuation
 
 import Hedger.Domain.Internal.Account
+import Hedger.Domain.Snapshot (Snapshot (..))
 
 -- | Collapse an account path to the first @depth@ components.
 atDepth :: DisplayDepth -> Text -> Text
@@ -79,6 +82,16 @@ valueAt context = context.valueAtDate
 -- | Quantities smaller than this are treated as rounding dust, not a real balance.
 negligibleQuantity :: Decimal
 negligibleQuantity = 0.000001
+
+{- | The same for amounts of one commodity. Where the ledger writes it with more
+decimals, as with bitcoin, only less than its smallest unit is dust.
+-}
+negligibleIn :: Snapshot -> Text -> Decimal
+negligibleIn snapshot commodity =
+    case Map.lookup commodity (HledgerJournal.journalCommodityStyles snapshot.journal) of
+        Just Hledger.AmountStyle{asprecision = Hledger.Precision digits}
+            | digits > 6 -> Decimal digits 1
+        _ -> negligibleQuantity
 
 -- | How much of these already-valued amounts reached the target commodity.
 valuationCompleteness :: Text -> [Hledger.MixedAmount] -> ValuationCompleteness

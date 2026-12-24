@@ -54,7 +54,7 @@ import Hedger.Application.Common (
 import Hedger.Application.Granularity (Granularity (..), cadenceFor)
 import Hedger.Application.TransactionQuery (parseHledgerQuery)
 import Hedger.Config (Config (..))
-import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
 import Hedger.Domain.Activity (
     ActivityBuckets (..),
     ActivityDirection (..),
@@ -122,6 +122,7 @@ data CategoryBreakdown = CategoryBreakdown
 data NetWorthReport = NetWorthReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , netWorthKpi :: Kpi
     , assetsKpi :: Kpi
@@ -138,6 +139,7 @@ data NetWorthReport = NetWorthReport
 data CashflowReport = CashflowReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , totalCount :: Int
     , filteredCount :: Int
@@ -174,6 +176,7 @@ data DirectionBreakdown = DirectionBreakdown
 data ActivityReport = ActivityReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , kind :: ActivityKind
     , range :: ActivityRange
     , period :: Text
@@ -205,16 +208,18 @@ netWorth request = do
                 request.positiveDepth
                 request.negativeDepth
         points = figures.timeline
-        selectedKey = figures.selectedKey
+        negligible = negligibleIn snapshot commodity
+        kpi select = kpiFor negligible figures.selectedKey select points
     pure
         NetWorthReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible
             , granularity = request.granularity
-            , netWorthKpi = useCurrent (kpiFor selectedKey (.net) points) figures.currentNetWorth
-            , assetsKpi = useCurrent (kpiFor selectedKey (.positive) points) figures.currentAssets
+            , netWorthKpi = useCurrent (kpi (.net)) figures.currentNetWorth
+            , assetsKpi = useCurrent (kpi (.positive)) figures.currentAssets
             , liabilitiesKpi =
-                useCurrent (kpiFor selectedKey (.negative) points) figures.currentLiabilities
+                useCurrent (kpi (.negative)) figures.currentLiabilities
             , timeline = points
             , assetsBreakdown =
                 categoryBreakdown figures.assetsBreakdownPeriod figures.assetsBreakdownItems
@@ -251,6 +256,7 @@ cashflow request = do
         CashflowReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible = negligibleIn snapshot commodity
             , granularity = request.granularity
             , totalCount = figures.totalCount
             , filteredCount = figures.filteredCount
@@ -291,6 +297,7 @@ activity request = do
         ActivityReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible = negligibleIn snapshot commodity
             , kind = request.kind
             , range = request.range
             , period = reportPeriodKey activityPeriod
@@ -325,8 +332,8 @@ parseTransactions context requested = do
         )
 
 -- * Read-model shaping (presentation, not calculation)
-kpiFor :: Maybe Text -> (TimelinePoint -> Decimal) -> [TimelinePoint] -> Kpi
-kpiFor selectedKey select points =
+kpiFor :: Decimal -> Maybe Text -> (TimelinePoint -> Decimal) -> [TimelinePoint] -> Kpi
+kpiFor negligible selectedKey select points =
     let selectedIndex =
             fromMaybe
                 (max 0 (length points - 1))
@@ -335,7 +342,7 @@ kpiFor selectedKey select points =
         previous = atIndex (selectedIndex - 1) points
         currentValue = select selected
         change = fmap (\prior -> currentValue - select prior) previous
-        percentage = previous >>= (percentageFrom currentValue . select)
+        percentage = previous >>= (percentageFrom negligible currentValue . select)
         trendStart = max 0 (selectedIndex - 11)
         trendValues = fmap select (take (selectedIndex - trendStart + 1) (drop trendStart points))
      in Kpi
@@ -357,9 +364,9 @@ useCurrent fallback current =
                 , trend = fallback.trend
                 }
 
-percentageFrom :: Decimal -> Decimal -> Maybe Decimal
-percentageFrom current previous
-    | abs previous < 0.000001 = Nothing
+percentageFrom :: Decimal -> Decimal -> Decimal -> Maybe Decimal
+percentageFrom negligible current previous
+    | abs previous < negligible = Nothing
     | otherwise = Just (((current - previous) / abs previous) * 100)
 
 zeroTimeline :: TimelinePoint

@@ -534,6 +534,10 @@ everydayTransactions =
         [("expenses:food", 100, "USD"), (salary, -20, "USD"), (card, -80, "USD")]
         (outcomeOf TransactionExpense ["borrowing", "expense", "income"])
     , Everyday
+        "depreciation in a currency seen nowhere else is an expense"
+        [(interest, 100, "AED"), (home, -100, "AED")]
+        (outcomeOf TransactionExpense ["expense"])
+    , Everyday
         "closing the year to retained earnings is a transfer"
         [(salary, 100, "USD"), ("expenses:food", -60, "USD"), ("equity:retained", -40, "USD")]
         (outcomeOf TransactionTransfer ["expense_reversal", "income_reversal"])

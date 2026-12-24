@@ -27,6 +27,7 @@ backend/src/Hedger/
     Internal/
       Account.hs             # account tree internals
       Cashflow.hs            # cashflow report internals
+      Currency.hs            # ISO 4217 codes
       InvestmentPerformance.hs
       NetWorth.hs
       PeriodReport.hs
@@ -207,7 +208,9 @@ hledger *is* the domain vocabulary.
   `asOf` finds the reporting date and `throughDay` gives the ledger as it stood then.
 - `Account` — account tree traversal, direct/subtree balances, valuation
   projection with completeness status. Quantities below 0.000001 are rounding
-  dust and do not make a valuation partial.
+  dust and do not make a valuation partial. Amounts of the display commodity below
+  that read as zero, unless the journal writes the commodity with more than six
+  decimals: then only less than its smallest unit does.
 - `Transaction` — the main label derived from the effects below (`income`, `expense`, `transfer`,
   `opening_balance`, `borrowing`, `repayment`, `asset_acquisition`,
   `asset_disposal`, `asset_reallocation`, `unclassified`).
@@ -342,9 +345,10 @@ leave an asset account and the same quantity is posted to expenses (a donation,
 gift, or write-off), the transaction is both a `Disposed` movement and an
 expense. Currency-denominated reductions such as depreciation are not disposals,
 because the asset is still owned. A commodity is a currency if a cash account
-holds it or a cost or `P` directive is expressed in it. Otherwise a code in
+holds it or a cost or `P` directive is expressed in it, or if a liability account
+holds it and it is an ISO 4217 code. Otherwise an ISO 4217 code or a symbol in
 hledger's currency table counts only if the commodity is never priced itself, so a
-share with the ticker `ALL` stays a share.
+share with the ticker `ALL` stays a share. Precious metals (`XAU`) are holdings.
 
 An event belongs to the date of its posting, or to the transaction's date if the
 posting has none; a transfer or refinancing uses its source posting's date. It is

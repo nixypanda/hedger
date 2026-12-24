@@ -8,6 +8,7 @@ module Hedger.Application.Accounts (
 
 import Control.Monad.Except (throwError)
 import Control.Monad.Reader (asks)
+import Data.Decimal (Decimal)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -39,11 +40,13 @@ data AccountsTree = AccountsTree
     { metadata :: SnapshotMetadata
     , accounts :: [AccountTreeNode]
     , displayCommodity :: Text
+    , negligible :: Decimal
     }
 
 data AccountRegister = AccountRegister
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , entries :: [AccountRegisterQuery.RegisterEntry]
     , nextCursor :: Maybe Text
     }
@@ -64,6 +67,7 @@ accountsTree requestedCommodity = do
             , accounts =
                 toAccountTreeNode snapshot asOfDay valuationContext <$> snapshot.accountTree.asubs
             , displayCommodity
+            , negligible = Account.negligibleIn snapshot displayCommodity
             }
 
 toAccountTreeNode ::
@@ -118,6 +122,7 @@ accountRegister request = do
         AccountRegister
             { metadata = responseMetadata
             , displayCommodity = resolvedCommodity
+            , negligible = Account.negligibleIn snapshot resolvedCommodity
             , entries = page.entries
             , nextCursor = page.nextCursor
             }

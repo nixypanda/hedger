@@ -26,6 +26,7 @@ import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSna
 import Hedger.Application.Common (SnapshotMetadata, metadataFor)
 import Hedger.Application.Granularity (Granularity, cadenceFor)
 import Hedger.Config (Config (..))
+import Hedger.Domain.Account (negligibleIn)
 import Hedger.Domain.Error (AppError (InternalError))
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.InvestmentPerformance (
@@ -82,6 +83,7 @@ data AssetClassAllocation = AssetClassAllocation
 data InvestmentsReport = InvestmentsReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , accountPrefix :: Maybe Text
     , summary :: InvestmentSummary
@@ -107,6 +109,7 @@ investments request = do
         cadence = cadenceFor config.fiscalYearStartMonth request.granularity
         responseMetadata = metadataFor snapshotContext
         commodity = fromMaybe config.defaultDisplayCommodity (request.displayCommodity >>= nonEmpty)
+        negligible = negligibleIn snapshot commodity
         performance =
             prepareInvestmentPerformance
                 snapshot
@@ -169,6 +172,7 @@ investments request = do
         children = zipWith childReport childAccounts childResults
         allocations =
             assetClassAllocations
+                negligible
                 summaryFor
                 portfolioMarketValue
                 config.assetClassMappings
@@ -182,6 +186,7 @@ investments request = do
                     , assetClass = Investment.assetClassForAccount child config.assetClassMappings
                     , allocationPercentage =
                         allocationPercentage
+                            negligible
                             (summaryMarketValue current)
                             (summaryMarketValue childSummary)
                     }
@@ -189,6 +194,7 @@ investments request = do
         InvestmentsReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible
             , granularity = request.granularity
             , accountPrefix = scope
             , summary = currentSummary
@@ -200,11 +206,12 @@ investments request = do
             }
 
 assetClassAllocations ::
+    Decimal ->
     (Maybe Text -> Maybe InvestmentSummary) ->
     Maybe Decimal ->
     Investment.AssetClassMappings ->
     [AssetClassAllocation]
-assetClassAllocations summaryFor total mappings = fmap allocationFor configuredClasses
+assetClassAllocations negligible summaryFor total mappings = fmap allocationFor configuredClasses
   where
     configured = Investment.assetClassMappingsList mappings
     configuredClasses = List.nub (fmap (.assetClass) configured)
@@ -224,7 +231,7 @@ assetClassAllocations summaryFor total mappings = fmap allocationFor configuredC
          in AssetClassAllocation
                 { assetClass
                 , marketValue = value
-                , currentPercentage = allocationPercentage total value
+                , currentPercentage = allocationPercentage negligible total value
                 , targetPercentage =
                     if null targets
                         then Nothing
@@ -248,10 +255,10 @@ nonEmpty value
     | Text.null (Text.strip value) = Nothing
     | otherwise = Just (Text.strip value)
 
-allocationPercentage :: Maybe Decimal -> Maybe Decimal -> Maybe Decimal
-allocationPercentage parentValue childValue = do
+allocationPercentage :: Decimal -> Maybe Decimal -> Maybe Decimal -> Maybe Decimal
+allocationPercentage negligible parentValue childValue = do
     total <- parentValue
     value <- childValue
-    if abs total < 0.000001
+    if abs total < negligible
         then Nothing
         else Just (value / total * 100)

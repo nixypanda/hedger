@@ -58,6 +58,7 @@ library
     Hedger.Domain.Error
     Hedger.Domain.Internal.Account
     Hedger.Domain.Internal.Cashflow
+    Hedger.Domain.Internal.Currency
     Hedger.Domain.Internal.InvestmentPerformance
     Hedger.Domain.Internal.NetWorth
     Hedger.Domain.Internal.Transaction

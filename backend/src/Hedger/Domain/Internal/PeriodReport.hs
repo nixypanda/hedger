@@ -287,13 +287,14 @@ credit-normal sides; reversals must keep their opposite sign.
 -}
 breakdownItemsFor ::
     (Decimal -> Decimal) ->
+    Decimal ->
     Text ->
     DisplayDepth ->
     Maybe ReportPeriod ->
     [ReportPeriod] ->
     ReportSide ->
     (Text, [BreakdownItem])
-breakdownItemsFor normalize commodity depth selected periods side =
+breakdownItemsFor normalize negligible commodity depth selected periods side =
     case selected of
         Nothing -> ("", [])
         Just period ->
@@ -306,7 +307,7 @@ breakdownItemsFor normalize commodity depth selected periods side =
                         ( \row -> do
                             amount <- atIndex periodIndex row.prrAmounts
                             quantity <- conversionValue (conversionFromMixed commodity amount)
-                            if abs quantity < 0.000001
+                            if abs quantity < negligible
                                 then Nothing
                                 else
                                     Just
@@ -327,4 +328,4 @@ breakdownItemsFor normalize commodity depth selected periods side =
                                 ]
                             )
                     ]
-             in (reportPeriodKey period, filter ((>= 0.000001) . abs . (.quantity)) depthGrouped)
+             in (reportPeriodKey period, filter ((>= negligible) . abs . (.quantity)) depthGrouped)

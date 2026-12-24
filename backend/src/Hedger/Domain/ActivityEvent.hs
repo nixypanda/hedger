@@ -36,6 +36,7 @@ import Data.Time (Day)
 
 import Hledger.Data.Types qualified as Hledger
 
+import Hedger.Domain.Account (negligibleIn)
 import Hedger.Domain.Internal.TransactionEffects (
     ActivityIssue (..),
     Effect (..),
@@ -59,9 +60,9 @@ newtype PositiveAmount = PositiveAmount Decimal
 positiveAmountValue :: PositiveAmount -> Decimal
 positiveAmountValue (PositiveAmount amount) = amount
 
-positiveAmount :: Decimal -> Maybe PositiveAmount
-positiveAmount amount
-    | amount > 0.000001 = Just (PositiveAmount amount)
+positiveAmount :: Decimal -> Decimal -> Maybe PositiveAmount
+positiveAmount negligible amount
+    | amount > 0 && amount >= negligible = Just (PositiveAmount amount)
     | otherwise = Nothing
 
 newtype AssetAccount = AssetAccount Text
@@ -194,11 +195,13 @@ issueBelongs group issue =
         AmbiguousLiabilityMovement -> LiabilityGroup
         UnsupportedLiabilityMovement -> LiabilityGroup
 
-type Valuer = Day -> Hledger.MixedAmount -> Conversion Decimal
+type Valuer = Day -> Hledger.MixedAmount -> Conversion PositiveAmount
 
 exchangedValuer :: Snapshot -> Text -> Valuer
-exchangedValuer snapshot commodity = \day -> conversionFromMixed commodity . exchanged day
+exchangedValuer snapshot commodity = \day ->
+    positivePart negligible . conversionFromMixed commodity . exchanged day
   where
+    negligible = negligibleIn snapshot commodity
     exchanged = exchangedValue snapshot commodity
 
 {- | A missing conversion never emits half of a linked transfer or refinance. A
@@ -255,7 +258,7 @@ valueEffect valuer = \case
     single event leg =
         DatedEvent
             { date = leg.date
-            , valued = event <$> positivePart (valuer leg.date leg.amount)
+            , valued = event <$> valuer leg.date leg.amount
             }
     linked event source destination =
         DatedEvent
@@ -263,17 +266,19 @@ valueEffect valuer = \case
             , valued =
                 both
                     event
-                    (positivePart (valuer source.date source.amount))
-                    (positivePart (valuer source.date destination.amount))
+                    (valuer source.date source.amount)
+                    (valuer source.date destination.amount)
             }
 
-positivePart :: Conversion Decimal -> Conversion PositiveAmount
-positivePart = \case
-    Converted amount -> maybe NotApplicable Converted (positiveAmount (abs amount))
+positivePart :: Decimal -> Conversion Decimal -> Conversion PositiveAmount
+positivePart negligible = \case
+    Converted amount -> maybe NotApplicable Converted (positive amount)
     PartlyConverted amount missing ->
-        maybe (Unconverted missing) (`PartlyConverted` missing) (positiveAmount (abs amount))
+        maybe (Unconverted missing) (`PartlyConverted` missing) (positive amount)
     Unconverted missing -> Unconverted missing
     NotApplicable -> NotApplicable
+  where
+    positive = positiveAmount negligible . abs
 
 both :: (left -> right -> result) -> Conversion left -> Conversion right -> Conversion result
 both combine left right =

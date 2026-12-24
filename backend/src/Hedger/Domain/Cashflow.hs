@@ -19,7 +19,7 @@ import Data.Time (Day)
 import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
 import Hedger.Domain.Internal.Cashflow (incomeExpensePeriodicReport)
 import Hedger.Domain.Internal.PeriodReport (
     BreakdownItem (..),
@@ -137,6 +137,7 @@ computeCashflow
         incomeBreakdown =
             breakdownItemsFor
                 negate
+                (negligibleIn snapshot commodity)
                 commodity
                 positiveDepth
                 (selectedPeriod positiveReq dataPeriods)
@@ -145,6 +146,7 @@ computeCashflow
         expenseBreakdown =
             breakdownItemsFor
                 id
+                (negligibleIn snapshot commodity)
                 commodity
                 negativeDepth
                 (selectedPeriod negativeReq dataPeriods)
