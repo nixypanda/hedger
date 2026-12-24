@@ -148,7 +148,7 @@ update msg (Model data) =
                                 , accountPrefix = loadedResponse.accountPrefix
                                 , selectedPeriod =
                                     synchronizedPeriod
-                                        data.selectedPeriod
+                                        (chosenPeriod data)
                                         loadedResponse.timeline
                             }
                         , Cmd.none
@@ -162,6 +162,17 @@ update msg (Model data) =
                             }
                         , Cmd.none
                         )
+
+
+{-| The latest period counts as no choice, so that a reload moves on to a newer one.
+-}
+chosenPeriod : ModelData -> Maybe String
+chosenPeriod data =
+    if data.selectedPeriod == latestPeriod (timelineValue data.response) then
+        Nothing
+
+    else
+        data.selectedPeriod
 
 
 reload : ModelData -> ( Model, Cmd Msg )

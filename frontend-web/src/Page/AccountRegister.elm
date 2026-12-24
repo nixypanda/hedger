@@ -32,6 +32,7 @@ import Data.Formatting as Formatting
 import Data.Freshness as Freshness exposing (Freshness)
 import Data.Paginated as Paginated exposing (Paginated)
 import Data.Quantity as Quantity exposing (Quantity)
+import Data.Successor as Successor
 import Element exposing (Element)
 import Element.Background as Background
 import Element.Border as Border
@@ -255,7 +256,12 @@ beginLoading account (Model data) =
         { data
             | paginated = nextPaginated
             , account = account
-            , selection = NoSelection
+            , selection =
+                if Paginated.appliedCriteria data.paginated == Just criteria then
+                    data.selection
+
+                else
+                    NoSelection
         }
     , request
     )
@@ -272,11 +278,85 @@ beginLoadingMore (Model data) =
 
 receive : Request -> Result ApiError Response -> Model -> Model
 receive request result (Model data) =
+    let
+        paginated =
+            Paginated.receive config request result data.paginated
+
+        selection =
+            case ( data.selection, Paginated.currentPage paginated ) of
+                ( Selected entry, Just page ) ->
+                    refreshedEntry
+                        (Paginated.currentPage data.paginated
+                            |> Maybe.map .entries
+                            |> Maybe.withDefault []
+                        )
+                        page
+                        entry
+                        |> Maybe.map Selected
+                        |> Maybe.withDefault NoSelection
+
+                _ ->
+                    data.selection
+    in
     Model
         { data
-            | paginated = Paginated.receive config request result data.paginated
+            | paginated = paginated
+            , selection = selection
             , loadMoreBlockedAttempts = 0
         }
+
+
+{-| A reload brings back only the first page, oldest entries first. A later entry
+may well still exist, so it stays open as it was.
+-}
+refreshedEntry : List Entry -> Response -> Entry -> Maybe Entry
+refreshedEntry before page entry =
+    let
+        beyondPage =
+            page.nextCursor
+                /= Nothing
+                && (page.entries
+                        |> List.map (.date >> Date.toString)
+                        |> List.maximum
+                        |> Maybe.map (\latest -> Date.toString entry.date >= latest)
+                        |> Maybe.withDefault False
+                   )
+
+        successor =
+            Successor.find
+                { identity =
+                    \{ date, description, account, amount } ->
+                        { date = date
+                        , description = description
+                        , account = account
+                        , amount = amount.raw
+                        }
+                , traits =
+                    \{ date, description, account, amount } ->
+                        [ Date.toString date
+                        , description
+                        , account
+                            :: List.concatMap
+                                (\{ quantity, commodity } ->
+                                    [ Decimal.toString quantity, commodity ]
+                                )
+                                amount.raw
+                            |> String.join "\n"
+                        ]
+                }
+                { before = before, after = page.entries }
+                entry
+    in
+    case successor of
+        Just found ->
+            Just found
+
+        Nothing ->
+            if beyondPage then
+                Just entry
+
+            else
+                Nothing
 
 
 currentFilters : ModelData -> Filters

@@ -58,6 +58,7 @@ frontend-web/
       Quantity.elm            # quantity formatting
       Revision.elm            # journal revision matching
       Status.elm              # data status types
+      Successor.elm           # finds an open record again after a reload
       Time.elm                # time helpers
       Transaction.elm         # transaction read-models and effects
     Lib/
@@ -264,7 +265,8 @@ Income/expense analytics. Fetches `POST /api/v1/ledgers/{id}/cashflow/query`.
   net amounts, including zero-net periods with activity.
 - Calendar-day to transaction drill-down and filtered count.
 - Partial periods show what could be converted and name the missing commodities.
-  The conversion-unavailable state appears only when nothing could be.
+  The conversion-unavailable state appears only when nothing could be. A report
+  without any period shows "No data" and asks for no activity.
 
 ### Investments (`Page.Investments`)
 
@@ -398,7 +400,11 @@ events.addEventListener("revision", (event) =>
 
 `Main` handles `JournalChanged` through `Page.refresh`, which refetches the
 current page but keeps its query, period, selections, and content; `Page.init` is
-for navigation. This is what makes an open dashboard reflect edits without a
+for navigation. A page on the latest period follows to a newer one, unless a
+transaction is open. An open transaction or register entry shows its new contents,
+or closes if it is gone. `Data.Successor` recognises it, as ledger records have no
+identifier: records with equal contents by their order, an edited one by two of date,
+description, and amounts, if exactly one new record shares them. This is what makes an open dashboard reflect edits without a
 manual reload.
 
 `EventSource` reconnects a dropped stream on its own, and the server replays a

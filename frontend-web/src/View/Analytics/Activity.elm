@@ -1,6 +1,7 @@
 module View.Analytics.Activity exposing
     ( activityMonth
     , activityYear
+    , noActivity
     )
 
 import Data.ActivityCalendar as ActivityCalendar
@@ -143,6 +144,20 @@ activityMonth theme config =
                         bucket.transactions
                         (config.onTransaction bucket)
                     )
+        ]
+
+
+{-| The card for a report that has no period to show.
+-}
+noActivity : Theme -> String -> Element msg
+noActivity theme title =
+    Surface.cardWith
+        [ Element.width (Element.fillPortion Tokens.layoutPortionSingle)
+        , Element.alignTop
+        ]
+        theme
+        [ Typography.cardTitle theme title
+        , Typography.mutedBody theme "No data"
         ]
 
 
