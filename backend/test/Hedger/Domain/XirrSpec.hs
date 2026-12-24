@@ -8,6 +8,7 @@ import Hedgehog (Gen, Property, PropertyT, assert, failure, footnote, forAll, pr
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Domain.Xirr (
@@ -19,6 +20,7 @@ import Hedger.Domain.Xirr (
     cashFlowAmount,
     cashFlowDate,
     xirr,
+    xirrsOn,
  )
 
 xirrSpec :: TestTree
@@ -27,6 +29,7 @@ xirrSpec =
         "XIRR"
         [ testProperty "positive scaling preserves XIRR" positiveScalingPreservesXirr
         , testProperty "uniformly shifting dates preserves XIRR" shiftingDatesPreservesXirr
+        , testCase "rates on several days are those of each day alone" ratesOnSeveralDays
         ]
 
 positiveScalingPreservesXirr :: Property
@@ -88,3 +91,19 @@ shiftCashFlows offset =
 
 decimalDouble :: Decimal -> Double
 decimalDouble = realToFrac
+
+ratesOnSeveralDays :: Assertion
+ratesOnSeveralDays =
+    assertEqual "rates" (fmap alone closings) (xirrsOn flows closings)
+  where
+    day = ModifiedJulianDay
+    flows = [cashFlow (day 0) (-1000), cashFlow (day 400) (-500), cashFlow (day 900) 2000]
+    -- No flow yet, a loss, a gain, and an ambiguous rate.
+    closings =
+        [ cashFlow (day (-10)) 0
+        , cashFlow (day 100) 900
+        , cashFlow (day 500) 1700
+        , cashFlow (day 5000) (-1)
+        ]
+    alone closing =
+        xirr (closing : filter ((<= cashFlowDate closing) . cashFlowDate) flows)
