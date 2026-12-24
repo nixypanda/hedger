@@ -83,7 +83,7 @@ update msg (Model data) =
         Refresh ->
             let
                 ( analysis, effects ) =
-                    Analysis.requestReport analysisContext data.analysis
+                    Analysis.refresh analysisContext data.analysis
             in
             ( Model
                 { data

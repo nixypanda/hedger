@@ -13,6 +13,7 @@ module Component.Analysis exposing
     , controlsView
     , init
     , queryChanged
+    , refresh
     , reportFailed
     , reportLoaded
     , reportRequest
@@ -411,6 +412,7 @@ update context msg (Model data) =
                             (setSide side
                                 { sideState | activity = remote }
                                 { data | fiscalYearStartMonth = fiscalYearStartMonth }
+                                |> refreshSelection side (activityBuckets remote)
                             )
                         , []
                         )
@@ -578,6 +580,20 @@ withReport context data =
 requestReport : Context -> Model -> ( Model, List Effect )
 requestReport context (Model data) =
     withReport context data
+
+
+{-| Ask for everything on screen again without changing what is selected. A live
+reload drops the responses still on their way, so activities that were loading
+are requested here as well: waiting for the report would leave them loading
+forever if it failed.
+-}
+refresh : Context -> Model -> ( Model, List Effect )
+refresh context (Model data) =
+    if List.any (.activity >> activityLoading) [ data.positive, data.negative ] then
+        withReportAndActivities context data
+
+    else
+        withReport context data
 
 
 withReportAndActivities : Context -> ModelData -> ( Model, List Effect )
@@ -1249,13 +1265,26 @@ activityView theme columns maxLegendItems granularity config side commodity data
         sideState =
             sideFor side data
 
-        loading =
-            activityLoading sideState.activity
-
         month =
             data.calendarMonth
                 |> Maybe.map Time.monthToString
                 |> Maybe.withDefault "1970-01"
+
+        fiscalYear =
+            Calendar.fiscalPeriodForMonth
+                (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
+                month
+
+        showsFiscalYear response =
+            response.range == YearActivity && response.period == fiscalYear
+
+        loadingAnotherYear =
+            activityLoading sideState.activity
+                && not
+                    (activityValue sideState.activity
+                        |> Maybe.map showsFiscalYear
+                        |> Maybe.withDefault False
+                    )
     in
     case granularity of
         Monthly ->
@@ -1287,7 +1316,7 @@ activityView theme columns maxLegendItems granularity config side commodity data
                 , onSelect = YearBucketSelected side
                 , onTransaction = TransactionSelected side
                 , columns = columns
-                , loading = loading
+                , loading = loadingAnotherYear
                 , loadingMonths = yearLoadingMonths data
                 , legendState = sideState.legendState
                 , onLegendToggle = LegendToggled side
@@ -1396,6 +1425,55 @@ selectionFor mode =
             Just selection
 
 
+{-| Selections hold a whole bucket, so a reloaded ledger would otherwise keep
+showing the old transactions of the selected day or month.
+-}
+refreshSelection : Side -> List Analytics.ActivityBucket -> ModelData -> ModelData
+refreshSelection side buckets data =
+    let
+        current bucket =
+            case List.filter (.key >> (==) bucket.key) buckets of
+                found :: _ ->
+                    Just found
+
+                [] ->
+                    if List.isEmpty bucket.transactions then
+                        Just bucket
+
+                    else
+                        Nothing
+
+        sideState =
+            sideFor side data
+
+        mode =
+            case data.mode of
+                Exploring (Just (Selection selectedSide bucket)) ->
+                    if selectedSide == side then
+                        Exploring (current bucket |> Maybe.map (Selection side))
+
+                    else
+                        data.mode
+
+                ViewingTransaction (Selection selectedSide bucket) selectedTransaction ->
+                    if selectedSide == side then
+                        ViewingTransaction
+                            (Selection side (current bucket |> Maybe.withDefault bucket))
+                            selectedTransaction
+
+                    else
+                        data.mode
+
+                Exploring Nothing ->
+                    data.mode
+    in
+    setSide side
+        { sideState
+            | selectedYearBucket = sideState.selectedYearBucket |> Maybe.andThen current
+        }
+        { data | mode = mode }
+
+
 selectedBucketFor : Side -> Mode -> Maybe Analytics.ActivityBucket
 selectedBucketFor side mode =
     case selectionFor mode of
@@ -1424,6 +1502,11 @@ activityValue activity =
 
         ActivityFailed _ stale ->
             stale
+
+
+activityBuckets : ActivityState -> List Analytics.ActivityBucket
+activityBuckets =
+    activityValue >> Maybe.map .buckets >> Maybe.withDefault []
 
 
 activityLoading : ActivityState -> Bool
