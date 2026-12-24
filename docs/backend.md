@@ -324,7 +324,8 @@ is event-driven while the journal directories exist.
 ## HTTP routes
 
 All routes are under `/api/v1`. Every request optionally carries an
-`X-Request-ID` header.
+`X-Request-ID` header. A missing or invalid one, including one that is not UTF-8,
+is replaced by a generated ID.
 
 ### System
 
