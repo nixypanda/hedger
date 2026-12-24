@@ -165,6 +165,8 @@ investments:
 
 ### Validation
 
+- Unknown settings are rejected at every level, naming the key, such as
+  `investments.assetClases`.
 - Journal path must be non-blank.
 - Ledger IDs must be unique, lowercase URL-safe names. `defaultLedger` is
   optional; when present, it must name one of them. Without it, the root page

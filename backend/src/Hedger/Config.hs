@@ -28,10 +28,12 @@ import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Char qualified as Char
+import Data.Foldable qualified as Foldable
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -318,7 +320,7 @@ decodeCatalogFileConfig contents = do
             Aeson.Error problem -> Left (Text.pack problem)
             Aeson.Success decoded -> Right decoded
     if fileConfig.version == 3
-        then Right fileConfig
+        then fileConfig <$ rejectUnknownSettings raw fileConfig
         else Left "Configuration version must be 3."
 
 validateLedgerEntry :: Aeson.Value -> Either Text ()
@@ -514,11 +516,39 @@ readConfigurationFile = try . ByteString.readFile
 
 decodeFileConfig :: ByteString -> Either Text FileConfig
 decodeFileConfig contents =
-    case Yaml.decodeEither' contents of
+    case (,) <$> Yaml.decodeEither' contents <*> Yaml.decodeEither' contents of
         Left problem -> Left (Text.pack (Yaml.prettyPrintParseException problem))
-        Right fileConfig
-            | fileConfig.version == 1 -> Right fileConfig
+        Right (raw, fileConfig)
+            | fileConfig.version == 1 -> fileConfig <$ rejectUnknownSettings raw fileConfig
             | otherwise -> Left "Configuration version must be 1."
+
+{- | Derived decoders ignore keys they do not know, so a misspelt setting would
+silently have no effect. The derived encoder writes every field it knows, even
+an absent one, so any key it does not write back is unknown.
+-}
+rejectUnknownSettings :: (ToJSON config) => Aeson.Value -> config -> Either Text ()
+rejectUnknownSettings raw decoded =
+    case unknownSettings "" raw (Aeson.toJSON decoded) of
+        [] -> Right ()
+        [setting] -> Left ("Unknown setting: " <> setting <> ".")
+        settings -> Left ("Unknown settings: " <> Text.intercalate ", " settings <> ".")
+
+unknownSettings :: Text -> Aeson.Value -> Aeson.Value -> [Text]
+unknownSettings path raw known =
+    case (raw, known) of
+        (Aeson.Object rawFields, Aeson.Object knownFields) ->
+            concat
+                [ maybe [name] (unknownSettings name value) (KeyMap.lookup key knownFields)
+                | (key, value) <- KeyMap.toAscList rawFields
+                , let name = (if Text.null path then "" else path <> ".") <> Key.toText key
+                ]
+        (Aeson.Array rawItems, Aeson.Array knownItems) ->
+            concat
+                [ unknownSettings (path <> "[" <> Text.pack (show index) <> "]") rawItem knownItem
+                | (index, rawItem, knownItem) <-
+                    zip3 [0 :: Int ..] (Foldable.toList rawItems) (Foldable.toList knownItems)
+                ]
+        _ -> []
 
 emptyFileConfig :: FileConfig
 emptyFileConfig =
@@ -565,7 +595,7 @@ decodeLedgerSettingsFileConfig contents = do
             Aeson.Error problem -> Left (Text.pack problem)
             Aeson.Success decoded -> Right decoded
     if fileConfig.version == 1
-        then Right fileConfig
+        then fileConfig <$ rejectUnknownSettings raw fileConfig
         else Left "Configuration version must be 1."
 
 -- * Configuration resolution

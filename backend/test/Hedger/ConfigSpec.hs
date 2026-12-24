@@ -3,12 +3,18 @@ module Hedger.ConfigSpec (
 ) where
 
 import Control.Exception (IOException, catch, finally)
+import Control.Monad (void)
+import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as ByteString
 import Data.Either (isLeft)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Text.Encoding (encodeUtf8)
+import Hedgehog (Gen, Property, annotateShow, assert, forAll, property)
+import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
 import System.Directory (
     createDirectory,
     getTemporaryDirectory,
@@ -20,6 +26,7 @@ import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Config (
     Catalog (..),
@@ -76,6 +83,13 @@ configSpec =
         , testCase
             "rejects asset class targets that do not total 100"
             rejectsInvalidAssetClassTargetTotal
+        , testProperty
+            "names any unknown settings key, wherever it appears"
+            rejectsUnknownSettingsKey
+        , testProperty
+            "names any unknown key in a catalog ledger's settings"
+            rejectsUnknownLedgerSettingsKey
+        , testProperty "names any unknown catalog key, wherever it appears" rejectsUnknownCatalogKey
         , testCase "rejects out-of-range port and fiscal month" rejectsOutOfRangePortAndFiscalMonth
         ]
 
@@ -329,6 +343,66 @@ rejectsOutOfRangePortAndFiscalMonth = do
     assertBool
         "out-of-range fiscal month must fail"
         (isLeft (parseConfig Nothing ["--journal", "fixture.journal", "--fiscal-year-start", "13"]))
+
+rejectsUnknownSettingsKey :: Property
+rejectsUnknownSettingsKey =
+    property $ do
+        (key, document) <- forAll (genWithUnknownKey completeSettings)
+        annotateShow (either id (const "accepted") (parseConfig (Just document) []))
+        assert (rejectsNaming key (parseConfig (Just document) []))
+
+rejectsUnknownCatalogKey :: Property
+rejectsUnknownCatalogKey =
+    property $ do
+        (key, document) <- forAll (genWithUnknownKey completeCatalog)
+        annotateShow (either id (const "accepted") (void (decodeCatalogFileConfig document)))
+        assert (rejectsNaming key (decodeCatalogFileConfig document))
+
+rejectsUnknownLedgerSettingsKey :: Property
+rejectsUnknownLedgerSettingsKey =
+    property $ do
+        (key, document) <- forAll (genWithUnknownKey personalSettings)
+        result <- liftIO . withTempConfigDir $ \directory -> do
+            ByteString.writeFile (directory </> "personal.settings.yaml") document
+            ByteString.writeFile (directory </> "catalog.yaml") noDefaultCatalogDocument
+            void <$> loadCatalogFile (directory </> "catalog.yaml")
+        annotateShow result
+        assert (rejectsNaming key result)
+
+rejectsNaming :: Text -> Either Text value -> Bool
+rejectsNaming key = either (key `Text.isInfixOf`) (const False)
+
+{- | Inserts a key that no section defines directly before an existing key, at
+that key's indentation, so every mapping in the document is reachable.
+-}
+genWithUnknownKey :: ByteString -> Gen (Text, ByteString)
+genWithUnknownKey document = do
+    key <- ("unknown" <>) <$> Gen.text (Range.linear 1 8) Gen.lower
+    let numbered = zip [0 :: Int ..] (ByteString.lines document)
+        keyed = [index | (index, line) <- numbered, isPlainKey line]
+    position <- Gen.element keyed
+    let insertBefore (index, line)
+            | index == position =
+                [ByteString.takeWhile (== ' ') line <> encodeUtf8 key <> ": 1", line]
+            | otherwise = [line]
+    pure (key, ByteString.unlines (concatMap insertBefore numbered))
+  where
+    isPlainKey line =
+        let content = ByteString.dropWhile (== ' ') line
+         in ':' `ByteString.elem` content && not ("-" `ByteString.isPrefixOf` content)
+
+completeCatalog :: ByteString
+completeCatalog = catalogDocument <> ByteString.unlines ["server:", "  port: 9000"]
+
+completeSettings :: ByteString
+completeSettings =
+    exampleConfig
+        <> ByteString.unlines
+            [ "  assetClasses:"
+            , "    - kind: equity"
+            , "      accountPrefixes: [assets:equity]"
+            , "      targetPercent: 100"
+            ]
 
 requireConfig :: Either Text Config -> IO Config
 requireConfig result =
