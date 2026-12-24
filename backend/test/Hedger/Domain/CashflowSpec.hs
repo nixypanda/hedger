@@ -4,9 +4,11 @@ module Hedger.Domain.CashflowSpec (
 
 import Data.Foldable (for_)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Time (fromGregorian)
-import Hedgehog (Gen, Property, forAll, property, (===))
+import Hedgehog (Gen, Property, cover, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
@@ -22,11 +24,20 @@ import Hedger.Domain.Account (DisplayDepth (..))
 import Hedger.Domain.Cashflow (
     BreakdownItem (..),
     CashflowFigures (..),
+    TimelinePoint (..),
     computeCashflow,
  )
-import Hedger.Domain.Period (Granularity (..))
+import Hedger.Domain.Period (Granularity (..), monthKey)
 import Hedger.Domain.Snapshot (Snapshot (..), mkSnapshot)
-import Hedger.Generators (displayCommodity, genSnapshot)
+import Hedger.Generators (
+    LedgerEntry (..),
+    accountTypeOf,
+    accountsOfTypes,
+    displayCommodity,
+    genLedgerEntries,
+    genSnapshot,
+    typedSnapshot,
+ )
 import Hedger.TestHelpers (sumQuantities)
 
 cashflowSpec :: TestTree
@@ -45,6 +56,18 @@ cashflowSpec =
             , testProperty
                 "expense breakdown magnitude is invariant under display depth"
                 expenseDepthInvariance
+            , testProperty
+                "income less expenses is net in every period"
+                netIsIncomeLessExpenses
+            , testProperty
+                "each breakdown sums to its side of the timeline"
+                breakdownsMatchTimeline
+            , testProperty
+                "an income or expense posting changes only its own side of its posting month"
+                flowChangesOnlyItsMonth
+            , testProperty
+                "an unpriced posting changes no amount and marks only its own period"
+                unpricedPostingIsLocal
             ]
         ]
 
@@ -120,6 +143,95 @@ snapshotWith entries =
             }
     amount quantity = (num (fromInteger quantity)){Hledger.acommodity = displayCommodity}
 
+netIsIncomeLessExpenses :: Property
+netIsIncomeLessExpenses =
+    property $ do
+        entries <- forAll genLedgerEntries
+        granularity <- forAll genGranularity
+        let figures = cashflowFigures (typedSnapshot entries) granularity Depth1
+        cover 10 "a month whose refunds exceed its expenses" $
+            any (< 0) (Map.fromListWith (+) (concatMap monthlyExpense entries))
+        for_ figures.timeline $ \point ->
+            point.positive - point.negative === point.net
+  where
+    monthlyExpense entry =
+        [ (entryMonth entry, quantity)
+        | (account, quantity) <-
+            [(entry.entryTo, entry.entryQuantity), (entry.entryFrom, negate entry.entryQuantity)]
+        , accountTypeOf account == Just Hledger.Expense
+        ]
+
+breakdownsMatchTimeline :: Property
+breakdownsMatchTimeline =
+    property $ do
+        entries <- forAll genLedgerEntries
+        depth <- forAll (Gen.element depths)
+        let snapshot = typedSnapshot entries
+        for_ (cashflowFigures snapshot Monthly depth).timeline $ \point -> do
+            let selected = cashflowFiguresAt (Just point.period) snapshot Monthly depth
+            sumQuantities selected.incomeBreakdownItems === point.positive
+            sumQuantities selected.expenseBreakdownItems === point.negative
+
+{- | Generated dates stay within the 24-month window, so no period may
+legitimately drop out when an entry is added.
+-}
+flowChangesOnlyItsMonth :: Property
+flowChangesOnlyItsMonth =
+    property $ do
+        entries <- forAll genLedgerEntries
+        template <- forAll (Gen.element entries)
+        flowType <- forAll (Gen.element [Hledger.Revenue, Hledger.Expense])
+        account <- forAll (Gen.element (accountsOfTypes [flowType]))
+        let added = template{entryTo = account, entryFrom = "assets:bank:checking"}
+            change
+                | flowType == Hledger.Revenue = (negate added.entryQuantity, 0)
+                | otherwise = (0, added.entryQuantity)
+        cover 15 "posted in another month" (entryMonth added /= monthKey added.entryDay)
+        sides (added : entries)
+            === withoutZero (Map.insertWith plus (entryMonth added) change (sides entries))
+  where
+    sides ledger =
+        withoutZero . Map.fromList $
+            [ (point.period, (point.positive, point.negative))
+            | point <- (cashflowFigures (typedSnapshot ledger) Monthly Depth1).timeline
+            ]
+    withoutZero = Map.filter (/= (0, 0))
+    plus (income, expenses) (income', expenses') = (income + income', expenses + expenses')
+
+entryMonth :: LedgerEntry -> Text
+entryMonth entry = monthKey (fromMaybe entry.entryDay entry.entryPostingDay)
+
+{- | The salary guarantees one convertible flow; a cashflow in which nothing
+converts is deliberately reported as unavailable instead.
+-}
+unpricedPostingIsLocal :: Property
+unpricedPostingIsLocal =
+    property $ do
+        entries <- (salary :) <$> forAll genLedgerEntries
+        template <- forAll (Gen.element entries)
+        let unpriced =
+                template
+                    { entryCommodity = "ACRE"
+                    , entryTo = "expenses:food"
+                    , entryFrom = "assets:property:home"
+                    }
+            timelineOf ledger = (cashflowFigures (typedSnapshot ledger) Monthly Depth1).timeline
+            amounts = fmap (\point -> (point.period, point.positive, point.negative, point.net))
+            incomplete points =
+                [point.period | point <- points, not (Set.null point.missing)]
+        amounts (timelineOf (unpriced : entries)) === amounts (timelineOf entries)
+        incomplete (timelineOf (unpriced : entries)) === [entryMonth unpriced]
+  where
+    salary =
+        LedgerEntry
+            { entryDay = fromGregorian 2023 6 15
+            , entryPostingDay = Nothing
+            , entryTo = "assets:bank:checking"
+            , entryFrom = "income:salary"
+            , entryQuantity = 100
+            , entryCommodity = displayCommodity
+            }
+
 depths :: [DisplayDepth]
 depths = [Depth1, Depth2, Depth3, Depth4]
 
@@ -149,13 +261,16 @@ expenseDepthInvariance =
             totalAt depth === totalAt Depth1
 
 cashflowFigures :: Snapshot -> Granularity -> DisplayDepth -> CashflowFigures
-cashflowFigures snapshot granularity depth =
+cashflowFigures = cashflowFiguresAt Nothing
+
+cashflowFiguresAt :: Maybe Text -> Snapshot -> Granularity -> DisplayDepth -> CashflowFigures
+cashflowFiguresAt period snapshot granularity depth =
     computeCashflow
         snapshot
         snapshot.transactions
         granularity
         displayCommodity
-        Nothing
-        Nothing
+        period
+        period
         depth
         depth

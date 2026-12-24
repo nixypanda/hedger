@@ -807,7 +807,7 @@ flowWeight change =
         Posted amount -> decimalWeight (Just (positiveAmountValue amount))
         Reversed amount -> decimalWeight (Just (positiveAmountValue amount))
 
-timelineWeight :: (Show side) => TimelinePoint side -> Int
+timelineWeight :: TimelinePoint -> Int
 timelineWeight point =
     length (show point.positive)
         + length (show point.negative)

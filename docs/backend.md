@@ -196,9 +196,12 @@ The domain layer uses hledger types directly. There is no anti-corruption layer 
 hledger *is* the domain vocabulary.
 
 - `Snapshot` — the immutable record containing the journal, transaction list,
-  account tree, latest journal date, and revision.
+  account tree, latest journal date, and revision. The latest journal date is the
+  latest transaction or posting date, whichever is later, because reports count
+  postings on their own dates.
 - `Account` — account tree traversal, direct/subtree balances, valuation
-  projection with completeness status.
+  projection with completeness status. Quantities below 0.000001 are rounding
+  dust and do not make a valuation partial.
 - `Transaction` — transaction classification (`income`, `expense`, `transfer`,
   `opening_balance`, `borrowing`, `repayment`, `asset_acquisition`,
   `asset_disposal`, `asset_reallocation`, `unclassified`) and presentation.
@@ -206,8 +209,17 @@ hledger *is* the domain vocabulary.
 - `InvestmentPerformance` — cost basis, return percentage, gain attribution
   (attributed income, realised gain, unrealised gain).
 - `NetWorth` — period-by-period net worth, assets, liabilities, KPI
-  comparisons, trend points, and performance decomposition.
-- `Cashflow` — income/expense period reports with category breakdowns.
+  comparisons, trend points, and performance decomposition. Liabilities are
+  positive when owed; an overpaid card is a negative liability and raises net
+  worth. Periods that cannot be converted are left out of the performance points
+  and counted in `incompletePeriods`.
+- `Cashflow` — income/expense period reports with category breakdowns. Expenses
+  are positive when spent and negative when a refund outweighs them, so
+  `positive - negative` is always `net`. Amounts with a cost are taken at cost
+  and then converted at the period's prices. A period with unconvertible amounts
+  reports the part that converts, is marked `partial`, and lists its
+  `missingCommodities`. `timelineAvailable` is false only when nothing at all
+  could be converted.
 - `Activity` and `ActivityEvent` — posting-level movements and quantified
   calendars (see below).
 - `Valuation` — display-commodity conversion using dated market prices. Missing
@@ -381,7 +393,8 @@ uses `ActivityRequestDto` (`kind`, `range`, `period`, `query`,
 
 The Activity response selects its bucket shape by the requested `kind` and
 carries typed `events` (the movements listed under "Activity model"). It also
-retains the earlier additive `total`, `increase`, `decrease`, `reallocated`,
+retains the earlier `total` (negative when refunds or reversals prevail) and
+the additive `increase`, `decrease`, `reallocated`,
 `borrowed`, `repaid`, `forgiven`, `borrowingReversed`, `posted`, `reversed`,
 `categories`, and `directions` fields. Warnings include conversion gaps and
 unpaired or unsupported movements. All four kinds apply the supplied transaction

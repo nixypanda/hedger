@@ -218,8 +218,8 @@ analysisReport response =
 
         else
             Analysis.TimelineUnavailable
-                ("Cashflow is unavailable because at least one participating amount "
-                    ++ "cannot be converted to the display commodity."
+                ("There is no cashflow to show because none of the income or expenses "
+                    ++ "can be converted to the display commodity."
                 )
                 response.timeline
     , positiveBreakdown = response.incomeBreakdown

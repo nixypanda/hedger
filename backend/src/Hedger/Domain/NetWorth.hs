@@ -60,7 +60,7 @@ data PerformancePoint = PerformancePoint
     }
 
 data NetWorthFigures = NetWorthFigures
-    { timeline :: [TimelinePoint Decimal]
+    { timeline :: [TimelinePoint]
     , performance :: [PerformancePoint]
     , incompletePeriods :: Int
     , selectedKey :: Maybe Text
@@ -119,7 +119,7 @@ computeNetWorth
         dataPeriods = periodsWithData granularity matched reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         assetTotals = reportTotals commodity assetSide
-        liabilityTotals = fmap (fmap abs) (reportTotals commodity liabilitySide)
+        liabilityTotals = fmap (fmap negate) (reportTotals commodity liabilitySide)
         allPoints = zipWith3 netWorthPointFrom reportPeriods assetTotals liabilityTotals
         points = filter ((`Set.member` dataPeriodKeys) . (.period)) allPoints
         assetsBreakdown =
@@ -139,16 +139,20 @@ computeNetWorth
                 reportPeriods
                 liabilitySide
         performanceResults =
-            filter
-                (maybe False ((`Set.member` dataPeriodKeys) . (.period)) . conversionValue)
-                ( performanceFrom
-                    commodity
+            [ result
+            | (period, result) <-
+                zip
                     reportPeriods
-                    allPoints
-                    assetTotals
-                    liabilityTotals
-                    gainSide
-                )
+                    ( performanceFrom
+                        commodity
+                        reportPeriods
+                        allPoints
+                        assetTotals
+                        liabilityTotals
+                        gainSide
+                    )
+            , reportPeriodKey period `Set.member` dataPeriodKeys
+            ]
         performanceMissing = reportMissing commodity gainSide
         historyMissing = reportMissing commodity assetSide <> reportMissing commodity liabilitySide
         assetsCurrent = strictLatest assetTotals
@@ -170,7 +174,7 @@ netWorthPointFrom ::
     ReportPeriod ->
     Conversion Decimal ->
     Conversion Decimal ->
-    TimelinePoint Decimal
+    TimelinePoint
 netWorthPointFrom period assetsResult liabilitiesResult =
     let assets = fromMaybe 0 (conversionValue assetsResult)
         liabilities = fromMaybe 0 (conversionValue liabilitiesResult)
@@ -186,7 +190,7 @@ netWorthPointFrom period assetsResult liabilitiesResult =
 performanceFrom ::
     Text ->
     [ReportPeriod] ->
-    [TimelinePoint Decimal] ->
+    [TimelinePoint] ->
     [Conversion Decimal] ->
     [Conversion Decimal] ->
     ReportSide ->

@@ -10,11 +10,14 @@ module Hedger.Domain.Account (
     displayDepthValue,
     isCashOnly,
     mkValuationContext,
+    negligibleQuantity,
     parseDisplayDepth,
     valueAt,
     valueBalances,
+    valuationCompleteness,
 ) where
 
+import Data.Decimal (Decimal)
 import Data.Text (Text)
 import Data.Time (Day)
 
@@ -65,7 +68,10 @@ valueBalances context direct subtree =
     ValuedBalances
         { directBalance = valuedDirect
         , subtreeBalance = valuedSubtree
-        , completeness = valuationCompleteness context.targetCommodity valuedDirect valuedSubtree
+        , completeness =
+            valuationCompleteness
+                context.targetCommodity
+                [valuedDirect, valuedSubtree]
         }
   where
     valuedDirect = context.valueAtDate direct
@@ -74,11 +80,19 @@ valueBalances context direct subtree =
 valueAt :: ValuationContext -> Hledger.MixedAmount -> Hledger.MixedAmount
 valueAt context = context.valueAtDate
 
-valuationCompleteness :: Text -> Hledger.MixedAmount -> Hledger.MixedAmount -> ValuationCompleteness
-valuationCompleteness target direct subtree
+-- | Quantities smaller than this are treated as rounding dust, not a real balance.
+negligibleQuantity :: Decimal
+negligibleQuantity = 0.000001
+
+-- | How much of these already-valued amounts reached the target commodity.
+valuationCompleteness :: Text -> [Hledger.MixedAmount] -> ValuationCompleteness
+valuationCompleteness target valued
     | all isTarget projected = Complete
     | any isTarget projected = Partial
     | otherwise = Unavailable
   where
-    projected = HledgerAmount.amountsRaw direct <> HledgerAmount.amountsRaw subtree
+    projected =
+        filter
+            ((>= negligibleQuantity) . abs . (.aquantity))
+            (concatMap HledgerAmount.amountsRaw valued)
     isTarget amount = amount.acommodity == target

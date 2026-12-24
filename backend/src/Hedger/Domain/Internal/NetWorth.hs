@@ -109,7 +109,7 @@ currentAssetCashBalance snapshot transactions commodity =
 
 currentLiabilityBalance :: Snapshot -> [Hledger.Transaction] -> Text -> Conversion Decimal
 currentLiabilityBalance snapshot transactions commodity =
-    fmap abs (currentBalance snapshot transactions commodity [Hledger.Liability])
+    fmap negate (currentBalance snapshot transactions commodity [Hledger.Liability])
 
 currentBalance ::
     Snapshot -> [Hledger.Transaction] -> Text -> [Hledger.AccountType] -> Conversion Decimal

@@ -3,9 +3,6 @@ the line-item value objects used by the net-worth and cashflow calculations.
 -}
 module Hedger.Domain.Internal.PeriodReport (
     TimelinePoint (..),
-    Magnitude,
-    magnitude,
-    magnitudeValue,
     BreakdownItem (..),
     ReportSide (..),
     periodicBalanceReport,
@@ -16,6 +13,7 @@ module Hedger.Domain.Internal.PeriodReport (
     periodsWithData,
     reportTotals,
     reportMissing,
+    periodsMissing,
     selectedPeriod,
     breakdownItemsFor,
 ) where
@@ -32,6 +30,7 @@ import Data.Time (Day, addDays)
 import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Period qualified as HledgerPeriod
+import Hledger.Data.Posting qualified as HledgerPosting
 import Hledger.Data.Types qualified as Hledger
 import Hledger.Data.Valuation qualified as HledgerValuation
 import Hledger.Query qualified as HledgerQuery
@@ -62,26 +61,18 @@ import Hedger.Domain.Valuation (
     missingCommodities,
  )
 
-data TimelinePoint side = TimelinePoint
+{- | One period of a two-sided report. Each side is signed in its own normal
+direction, so a net refund or a liability in credit is negative and
+@positive - negative == net@ always holds.
+-}
+data TimelinePoint = TimelinePoint
     { period :: Text
     , startDate :: Day
-    , positive :: side
-    , negative :: side
+    , positive :: Decimal
+    , negative :: Decimal
     , net :: Decimal
     , missing :: Set Text
     }
-
-{- | A non-negative amount, used for the cashflow timeline's two sides. The
-constructor is not exported.
--}
-newtype Magnitude = Magnitude Decimal
-    deriving stock (Eq, Ord, Show)
-
-magnitude :: Decimal -> Magnitude
-magnitude = Magnitude . abs
-
-magnitudeValue :: Magnitude -> Decimal
-magnitudeValue (Magnitude value) = value
 
 data BreakdownItem = BreakdownItem
     { account :: Text
@@ -156,6 +147,14 @@ periodicBalanceReport
                 HledgerReportOptions.PerPeriod -> HledgerValuation.AtThen (Just commodity)
                 HledgerReportOptions.Cumulative -> HledgerValuation.AtEnd (Just commodity)
                 HledgerReportOptions.Historical -> HledgerValuation.AtEnd (Just commodity)
+        -- A flow is worth what was exchanged at the time, so a recorded cost
+        -- takes precedence over a market price, as it does in Activity. A
+        -- balance is worth its market value.
+        costing =
+            case accumulation of
+                HledgerReportOptions.PerPeriod -> HledgerValuation.ToCost
+                HledgerReportOptions.Cumulative -> HledgerValuation.NoConversionOp
+                HledgerReportOptions.Historical -> HledgerValuation.NoConversionOp
         baseReportOptions =
             HledgerReportOptions.defreportopts
                 { HledgerReportOptions.interval_ = reportInterval
@@ -169,6 +168,7 @@ periodicBalanceReport
             baseReportOptions
                 { HledgerReportOptions.period_ = reportPeriod
                 , HledgerReportOptions.value_ = Just valuation
+                , HledgerReportOptions.conversionop_ = Just costing
                 }
         windowSpec =
             HledgerReportOptions.defreportspec
@@ -240,11 +240,19 @@ reportWindow granularity journal reportSpec =
 reportPeriodsFrom :: Granularity -> HledgerMultiBalance.MultiBalanceReport -> [ReportPeriod]
 reportPeriodsFrom granularity report = concatMap (periodsFromDateSpan granularity) report.prDates
 
+{- | hledger buckets by posting date, which may differ from the transaction's.
+Selecting months by transaction date would hide the bucket holding such a posting.
+-}
 periodsWithData :: Granularity -> [Hledger.Transaction] -> [ReportPeriod] -> [ReportPeriod]
 periodsWithData granularity transactions periods =
     case granularity of
         Monthly ->
-            let dataMonths = Set.fromList (fmap (monthKey . (.tdate)) transactions)
+            let dataMonths =
+                    Set.fromList
+                        [ monthKey (HledgerPosting.postingDate posting)
+                        | transaction <- transactions
+                        , posting <- transaction.tpostings
+                        ]
              in filter ((`Set.member` dataMonths) . reportPeriodKey) periods
         Yearly -> periods
 
@@ -252,11 +260,20 @@ reportTotals :: Text -> ReportSide -> [Conversion Decimal]
 reportTotals commodity side = fmap (conversionFromMixed commodity) side.columns
 
 reportMissing :: Text -> ReportSide -> Set Text
-reportMissing commodity side =
-    Set.unions
-        [ missingCommodities commodity amount
-        | amount <- side.columns <> concatMap (.prrAmounts) side.rows
-        ]
+reportMissing commodity = Set.unions . periodsMissing commodity
+
+{- | The unconverted commodities of each period. Rows are inspected as well as
+the period's total because amounts that cancel in the total still leave
+individual accounts unconverted.
+-}
+periodsMissing :: Text -> ReportSide -> [Set Text]
+periodsMissing commodity side =
+    List.foldl'
+        (zipWith (<>))
+        (missingFrom side.columns)
+        (missingFrom . (.prrAmounts) <$> side.rows)
+  where
+    missingFrom = fmap (missingCommodities commodity)
 
 selectedPeriod :: Maybe Text -> [ReportPeriod] -> Maybe ReportPeriod
 selectedPeriod requested periods =

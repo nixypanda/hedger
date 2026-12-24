@@ -8,6 +8,7 @@ import Data.Text (Text)
 import Data.Time (Day)
 
 import Hledger.Data.Account qualified as HledgerAccount
+import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Types qualified as Hledger
 
 data Snapshot = Snapshot
@@ -15,6 +16,7 @@ data Snapshot = Snapshot
     , transactions :: [Hledger.Transaction]
     , accountTree :: Hledger.Account Hledger.BalanceData
     , latestJournalDate :: Maybe Day
+    -- ^ The latest transaction or posting date.
     , revision :: Text
     }
 
@@ -25,17 +27,13 @@ mkSnapshot source revision =
         { journal = source
         , transactions = records
         , accountTree = HledgerAccount.accountFromPostings postingDate postings
-        , latestJournalDate = maximumMaybe (Hledger.tdate <$> records)
+        , latestJournalDate = HledgerJournal.journalLastDay False source
         , revision = revision
         }
   where
     records = source.jtxns
     postings = concatMap Hledger.tpostings records
     postingDate posting = posting.pdate <|> (Hledger.tdate <$> posting.ptransaction)
-
-maximumMaybe :: (Ord value) => [value] -> Maybe value
-maximumMaybe [] = Nothing
-maximumMaybe values = Just (maximum values)
 
 instance Show Snapshot where
     show snapshot = "Snapshot{revision=" <> show snapshot.revision <> "}"

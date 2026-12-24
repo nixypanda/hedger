@@ -292,7 +292,7 @@ toBucketFigures depth activityRange (key, contributions) =
             FiscalYearActivity ->
                 maybe epoch yearMonthStart (parseYearMonth key)
     itemsFrom ms =
-        [ BreakdownItem{account, quantity = abs quantity}
+        [ BreakdownItem{account, quantity}
         | (account, quantity) <-
             Map.toList
                 (Map.fromListWith (+) [(Account.atDepth depth m.account, m.quantity) | m <- ms])

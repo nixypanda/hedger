@@ -271,6 +271,7 @@ activityCategories : ActivityResponse -> List BreakdownItem
 activityCategories response =
     response.buckets
         |> List.concatMap .categories
+        |> List.filter (.quantity >> Decimal.toFloat >> (<) 0)
         |> List.foldl addCategoryTotal []
         |> List.sortBy (Tuple.first >> negate)
         |> List.map Tuple.second
@@ -288,7 +289,7 @@ addCategoryTotal : BreakdownItem -> List ( Float, BreakdownItem ) -> List ( Floa
 addCategoryTotal category totals =
     let
         amount =
-            abs (Decimal.toFloat category.quantity)
+            Decimal.toFloat category.quantity
 
         isSameAccount ( _, item ) =
             item.account == category.account

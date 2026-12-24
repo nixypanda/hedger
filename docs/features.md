@@ -111,7 +111,7 @@ Every screen distinguishes the same states:
 | Fresh | Data is from the current journal revision. |
 | Refreshing | Data is from a previous revision; a refresh is in progress. |
 | Stale | Data is from a previous revision; no refresh is in progress. |
-| Partial | Some amounts could not be converted to the display commodity. |
+| Partial | Some amounts could not be converted to the display commodity; the rest is shown. |
 | Unavailable | No data could be converted; charts are hidden. |
 | Empty | A successful fetch returned no data. |
 | Failed | The request failed; an error is shown. |

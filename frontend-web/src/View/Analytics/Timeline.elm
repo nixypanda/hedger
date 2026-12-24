@@ -56,6 +56,10 @@ positiveNegativeTimelineChart theme config =
                             ++ String.toLower config.negativeLabel
                             ++ " "
                             ++ Formatting.formatDecimalDisplay config.commodity point.negative
+                            ++ (missingNote point
+                                    |> Maybe.map (\note -> ". " ++ note)
+                                    |> Maybe.withDefault ""
+                               )
                 , selected = config.selected
                 , onSelect = config.onSelect
                 , formatTick = Formatting.formatAxisValue config.commodity
@@ -63,12 +67,12 @@ positiveNegativeTimelineChart theme config =
                 , series =
                     [ Cartesian.Bars
                         { value = .positive >> Decimal.toFloat
-                        , baseline = 0
+                        , baseline = always 0
                         , color = theme.positive
                         }
                     , Cartesian.Bars
-                        { value = .negative >> Decimal.toFloat >> abs >> negate
-                        , baseline = 0
+                        { value = \point -> negativeBaseline point - Decimal.toFloat point.negative
+                        , baseline = negativeBaseline
                         , color = theme.negative
                         }
                     , Cartesian.Line
@@ -100,9 +104,28 @@ positiveNegativeTimelineChart theme config =
                           , color = theme.primary
                           }
                         ]
+                        (missingNote point)
                 )
             |> Maybe.withDefault Element.none
         ]
+
+
+{-| The negative series counts against the net, so an ordinary expense hangs
+below zero. A refund or an overpaid liability is a negative one and rises above
+zero; it then starts where the positive bar ends, or the two would overlap and
+hide each other.
+-}
+negativeBaseline : TimelinePoint -> Float
+negativeBaseline point =
+    let
+        positive =
+            Decimal.toFloat point.positive
+    in
+    if positive * Decimal.toFloat point.negative < 0 then
+        positive
+
+    else
+        0
 
 
 netWorthPerformanceChart :
@@ -209,6 +232,7 @@ netWorthPerformanceChart theme config =
                           , color = gainLossColor
                           }
                         ]
+                        Nothing
                 )
             |> Maybe.withDefault Element.none
         ]
@@ -218,8 +242,9 @@ selectedPeriodDetails :
     Theme
     -> String
     -> List { label : String, value : String, color : Element.Color }
+    -> Maybe String
     -> Element msg
-selectedPeriodDetails theme period metrics =
+selectedPeriodDetails theme period metrics note =
     Element.column
         [ Element.width Element.fill
         , Element.spacing Tokens.space8
@@ -235,7 +260,23 @@ selectedPeriodDetails theme period metrics =
             , Element.spacing Tokens.space16
             ]
             (List.map (selectedPeriodMetric theme) metrics)
+        , note
+            |> Maybe.map (Typography.mutedParagraph theme)
+            |> Maybe.withDefault Element.none
         ]
+
+
+missingNote : TimelinePoint -> Maybe String
+missingNote point =
+    if List.isEmpty point.missingCommodities then
+        Nothing
+
+    else
+        Just
+            ("Partial: excludes "
+                ++ String.join ", " point.missingCommodities
+                ++ ", which cannot be converted"
+            )
 
 
 selectedPeriodMetric :

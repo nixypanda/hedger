@@ -263,7 +263,8 @@ Income/expense analytics. Fetches `POST /api/v1/ledgers/{id}/cashflow/query`.
 - Separate income and expense activity calendars showing posted, reversed, and
   net amounts, including zero-net periods with activity.
 - Calendar-day to transaction drill-down and filtered count.
-- Conversion-unavailable and empty states.
+- Partial periods show what could be converted and name the missing commodities.
+  The conversion-unavailable state appears only when nothing could be.
 
 ### Investments (`Page.Investments`)
 

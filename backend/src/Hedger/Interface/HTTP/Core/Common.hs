@@ -139,12 +139,8 @@ investmentCompletenessText status =
         Performance.Unavailable -> "unavailable"
 
 projectedCompletenessText :: Text -> Hledger.MixedAmount -> Text
-projectedCompletenessText displayCommodity valuedAmount
-    | all ((== displayCommodity) . (.commodity)) projected = "complete"
-    | any ((== displayCommodity) . (.commodity)) projected = "partial"
-    | otherwise = "unavailable"
-  where
-    projected = commodityQuantities valuedAmount
+projectedCompletenessText displayCommodity =
+    valuationCompletenessText . Account.valuationCompleteness displayCommodity . pure
 
 toCommodityQuantity :: Hledger.Amount -> CommodityQuantity
 toCommodityQuantity amount =

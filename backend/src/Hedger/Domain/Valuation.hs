@@ -27,6 +27,7 @@ import Data.Time (Day)
 import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Types qualified as Hledger
 
+import Hedger.Domain.Account (negligibleQuantity)
 import Hedger.Domain.Account qualified as Account
 import Hedger.Domain.Snapshot (Snapshot (..))
 
@@ -159,10 +160,6 @@ commodityQuantity commodity =
         . fmap (.aquantity)
         . HledgerAmount.amountsRaw
         . HledgerAmount.filterMixedAmountByCommodity commodity
-
--- | Quantities smaller than this are treated as rounding dust, not a real balance.
-negligibleQuantity :: Decimal
-negligibleQuantity = 0.000001
 
 {- | A structured data-quality condition: the display-commodity conversion was
 incomplete for these commodities. Rendering to prose is a boundary concern.

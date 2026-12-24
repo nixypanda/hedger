@@ -24,7 +24,6 @@ import Hedger.Domain.ActivityEvent (
     liabilityAccountName,
     positiveAmountValue,
  )
-import Hedger.Domain.Cashflow (magnitudeValue)
 import Hedger.Domain.Error (AppError (..))
 import Hedger.Interface.HTTP.Core.Common (
     ResponseMetadata,
@@ -292,7 +291,7 @@ toNetWorth report =
         , netWorth = toKpi report.netWorthKpi
         , assets = toKpi report.assetsKpi
         , liabilities = toKpi report.liabilitiesKpi
-        , timeline = fmap (toTimeline decimalText) report.timeline
+        , timeline = fmap toTimeline report.timeline
         , assetsBreakdown = toBreakdown report.classifyAccount report.assetsBreakdown
         , liabilitiesBreakdown = toBreakdown report.classifyAccount report.liabilitiesBreakdown
         , performance = fmap toPerformance report.performance
@@ -309,7 +308,7 @@ toCashflow report =
         , totalCount = report.totalCount
         , filteredCount = report.filteredCount
         , timelineAvailable = report.timelineAvailable
-        , timeline = fmap (toTimeline (decimalText . magnitudeValue)) report.timeline
+        , timeline = fmap toTimeline report.timeline
         , incomeBreakdown = toBreakdown report.classifyAccount report.incomeBreakdown
         , expenseBreakdown = toBreakdown report.classifyAccount report.expenseBreakdown
         , warnings = fmap renderWarning report.warnings
@@ -337,13 +336,13 @@ toKpi value =
         , trend = decimalText <$> value.trend
         }
 
-toTimeline :: (side -> Text) -> Analytics.TimelinePoint side -> TimelinePointDto
-toTimeline render value =
+toTimeline :: Analytics.TimelinePoint -> TimelinePointDto
+toTimeline value =
     TimelinePointDto
         { period = value.period
         , startDate = value.startDate
-        , positive = render value.positive
-        , negative = render value.negative
+        , positive = decimalText value.positive
+        , negative = decimalText value.negative
         , net = decimalText value.net
         , completeness =
             if Set.null value.missing

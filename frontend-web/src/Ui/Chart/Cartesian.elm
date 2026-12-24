@@ -34,7 +34,7 @@ type MarkerMode
 type Series item
     = Bars
         { value : item -> Float
-        , baseline : Float
+        , baseline : item -> Float
         , color : Element.Color
         }
     | Line
@@ -115,14 +115,17 @@ view theme config =
                                             let
                                                 value =
                                                     bar.value item
+
+                                                baseline =
+                                                    bar.baseline item
                                             in
                                             Chart.roundedBar
                                                 bar.color
                                                 chartLayout.barWidth
                                                 (x index)
-                                                (y bar.baseline)
+                                                (y baseline)
                                                 (y value)
-                                                (value - bar.baseline)
+                                                (value - baseline)
                                         )
 
                             _ ->
@@ -279,7 +282,7 @@ seriesValues : item -> Series item -> List Float
 seriesValues item series =
     case series of
         Bars bar ->
-            [ bar.baseline, bar.value item ]
+            [ bar.baseline item, bar.value item ]
 
         Line line ->
             line.value item |> Maybe.map List.singleton |> Maybe.withDefault []
