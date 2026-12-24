@@ -67,6 +67,7 @@ import Hedger.Domain.Cashflow (CashflowFigures (..), computeCashflow)
 import Hedger.Domain.Internal.Cashflow qualified as Cashflow
 import Hedger.Domain.Internal.InvestmentPerformance qualified as Performance
 import Hedger.Domain.Internal.NetWorth qualified as NetWorth
+import Hedger.Domain.Internal.Worth (mkValuer)
 import Hedger.Domain.Investment (
     AssetClass (..),
     AssetClassMapping (..),
@@ -211,9 +212,9 @@ fixtureBenchmarks (name, path) =
                 , bgroup
                     "networth-parts"
                     [ bench "asset-liability-periodic" $ nf assetLiabilityPeriodicWeight snapshot
+                    , bench "net-investment" $ nf netInvestmentWeight snapshot
                     , bench "asset-cash-periodic" $ nf assetCashPeriodicWeight snapshot
                     , bench "liability-periodic" $ nf liabilityPeriodicWeight snapshot
-                    , bench "gain-periodic" $ nf gainPeriodicWeight snapshot
                     , bench "current-asset-cash-balance" $ nf currentAssetCashWeight snapshot
                     , bench "current-liability-balance" $ nf currentLiabilityWeight snapshot
                     ]
@@ -437,11 +438,11 @@ summaryWeight summary =
     sum
         [ length (show (Performance.summaryMarketValue summary))
         , length (show (Performance.summaryPurchaseCost summary))
-        , length (show (Performance.summaryGainLoss summary))
         , length (show (Performance.summaryRetainedIncome summary))
-        , length (show (Performance.summaryXirr summary))
+        , length (show (Performance.summaryGainLoss summary))
         , length (show (Performance.summaryFees summary))
         , length (show (Performance.summaryNetContribution summary))
+        , length (show (Performance.summaryXirr summary))
         , length (show (Performance.summaryAttributedIncome summary))
         , length (show (Performance.summaryRealisedGain summary))
         , length (show (Performance.summaryTotalProfit summary))
@@ -746,9 +747,10 @@ assetLiabilityPeriodicWeight snapshot =
     periodicReportWeight
         (reportOver snapshot NetWorth.assetLiabilityPeriodicReport EveryMonth "INR")
 
-gainPeriodicWeight :: Snapshot -> Int
-gainPeriodicWeight snapshot =
-    periodicReportWeight (reportOver snapshot NetWorth.gainPeriodicReport EveryMonth "INR")
+netInvestmentWeight :: Snapshot -> Int
+netInvestmentWeight snapshot =
+    length . show $
+        NetWorth.netInvestmentByDay snapshot (mkValuer snapshot "INR") snapshot.transactions
 
 currentAssetCashWeight :: Snapshot -> Int
 currentAssetCashWeight snapshot =

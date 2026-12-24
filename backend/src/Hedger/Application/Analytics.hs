@@ -74,6 +74,7 @@ import Hedger.Domain.Activity (
     parseActivityPeriod,
  )
 import Hedger.Domain.Cashflow (CashflowFigures (..), computeCashflow)
+import Hedger.Domain.Investment (isBookedGainAccount)
 import Hedger.Domain.NetWorth (
     BreakdownItem (..),
     NetWorthFigures (..),
@@ -82,7 +83,7 @@ import Hedger.Domain.NetWorth (
     computeNetWorth,
  )
 import Hedger.Domain.Period (atIndex, epoch, lastMaybe, monthOfYearValue, reportPeriodKey)
-import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf, withGainAccounts)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
 -- * Requests (unresolved boundary inputs) and UI read-models
@@ -193,7 +194,8 @@ netWorth request = do
     snapshotContext <- requireSnapshot
     commodity <- resolvedCommodity request.displayCommodity
     fiscalStart <- asks (.config.fiscalYearStartMonth)
-    let snapshot = snapshotContext.snapshot
+    mappings <- asks (.config.investmentMappings)
+    let snapshot = withGainAccounts (isBookedGainAccount mappings) snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
     matched <- parseTransactions snapshotContext request.query
     let figures =

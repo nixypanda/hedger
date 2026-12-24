@@ -318,6 +318,10 @@ What an entry means:
 - A payment in a currency without a price on or before that day makes the figures that
   depend on it unknown, with a warning that names the currency and the day.
 
+`Internal.NetWorth.netInvestmentByDay` gives the net investment on the Net Worth page. It
+follows money, not positions: income less expenses and other money from outside, each
+at the value exchanged on the day of its posting.
+
 ### Reporting date
 
 `Snapshot.asOf` answers what "now" means: the latest posting date or `P` directive

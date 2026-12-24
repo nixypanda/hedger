@@ -6,6 +6,7 @@ module Hedger.Domain.Snapshot (
     postedThrough,
     postedOn,
     accountTypeOf,
+    withGainAccounts,
     hasOwnPostingDates,
     postingDays,
     isCurrency,
@@ -182,6 +183,17 @@ accountTypeOf :: Snapshot -> Hledger.AccountName -> Maybe Hledger.AccountType
 accountTypeOf snapshot name =
     Map.lookup name snapshot.accountTypes
         <|> HledgerJournal.journalAccountType snapshot.journal name
+
+{- | Read these accounts as booked gains, as if the journal declared them so. The
+settings may name accounts that the journal does not tell apart from other income.
+-}
+withGainAccounts :: (Hledger.AccountName -> Bool) -> Snapshot -> Snapshot
+withGainAccounts booksGain snapshot =
+    snapshot{accountTypes = Map.mapWithKey gainType snapshot.accountTypes}
+  where
+    gainType account declared
+        | booksGain account = Hledger.Gain
+        | otherwise = declared
 
 {- | Whether a commodity is money rather than something owned. The journal's own
 use decides; the table of known currencies only settles commodities that are

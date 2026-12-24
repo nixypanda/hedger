@@ -1,6 +1,5 @@
 {- | Net worth: the balance-sheet position (assets − liabilities) as a valued
-stock, its trajectory over time, and its return decomposition (contributions
-versus revaluation).
+stock, its trajectory over time, and how much of it was put in rather than gained.
 -}
 module Hedger.Domain.NetWorth (
     TimelinePoint (..),
@@ -12,6 +11,7 @@ module Hedger.Domain.NetWorth (
 
 import Data.Decimal (Decimal)
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -21,10 +21,9 @@ import Data.Time (Day)
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
-import Hedger.Domain.Internal.NetWorth (assetLiabilityPeriodicReport, gainPeriodicReport)
+import Hedger.Domain.Internal.NetWorth (assetLiabilityPeriodicReport, netInvestmentByDay)
 import Hedger.Domain.Internal.PeriodReport (
     BreakdownItem (..),
-    ReportSide,
     TimelinePoint (..),
     breakdownItemsFor,
     periodsWithData,
@@ -33,16 +32,23 @@ import Hedger.Domain.Internal.PeriodReport (
     reportSide,
     reportTotals,
     selectedPeriod,
-    wholeReport,
+ )
+import Hedger.Domain.Internal.Worth (
+    Unknown (Unpriced),
+    Worth,
+    knownWorth,
+    mkValuer,
+    unknownsIn,
  )
 import Hedger.Domain.Period (
     Cadence,
     ReportPeriod,
     lastMaybe,
+    reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
  )
-import Hedger.Domain.Snapshot (Snapshot, postedThrough)
+import Hedger.Domain.Snapshot (Snapshot, postedThrough, throughDay)
 import Hedger.Domain.Valuation (
     Conversion (..),
     complete,
@@ -116,8 +122,9 @@ computeNetWorth
         combinedReport = assetLiabilityPeriodicReport snapshot posted asOfDay cadence commodity
         assetSide = reportSide snapshot [Hledger.Asset, Hledger.Cash] combinedReport
         liabilitySide = reportSide snapshot [Hledger.Liability] combinedReport
-        -- CalcGain is a different balance calculation, so it cannot share the report above.
-        gainSide = wholeReport (gainPeriodicReport snapshot posted asOfDay cadence commodity)
+        netInvestments =
+            netInvestmentByDay snapshot (mkValuer (throughDay asOfDay snapshot) commodity) matched
+        netInvestmentOn day = maybe mempty snd (Map.lookupLE (min asOfDay day) netInvestments)
         reportPeriods = reportPeriodsFrom cadence combinedReport
         dataPeriods = periodsWithData snapshot cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
@@ -146,19 +153,10 @@ computeNetWorth
         performanceResults =
             [ result
             | (period, result) <-
-                zip
-                    reportPeriods
-                    ( performanceFrom
-                        commodity
-                        reportPeriods
-                        allPoints
-                        assetTotals
-                        liabilityTotals
-                        gainSide
-                    )
+                zip reportPeriods (performanceFrom reportPeriods allPoints netInvestmentOn)
             , reportPeriodKey period `Set.member` dataPeriodKeys
             ]
-        performanceMissing = reportMissing commodity gainSide
+        performanceMissing = Set.unions (fmap conversionMissing performanceResults)
         historyMissing = reportMissing commodity assetSide <> reportMissing commodity liabilitySide
         assetsCurrent = strictLatest assetTotals
         liabilitiesCurrent = strictLatest liabilityTotals
@@ -192,35 +190,27 @@ netWorthPointFrom period assetsResult liabilitiesResult =
             }
 
 performanceFrom ::
-    Text ->
     [ReportPeriod] ->
     [TimelinePoint] ->
-    [Conversion Decimal] ->
-    [Conversion Decimal] ->
-    ReportSide ->
+    (Day -> Worth) ->
     [Conversion PerformancePoint]
-performanceFrom commodity periods netWorthPoints assetResults liabilityResults gainSide =
-    zipWith3
-        toPerformance
-        periods
-        netWorthPoints
-        (zip3 assetResults liabilityResults (reportTotals commodity gainSide))
+performanceFrom periods netWorthPoints netInvestmentOn =
+    zipWith toPerformance periods netWorthPoints
   where
-    toPerformance period worthPoint (assetResult, liabilityResult, gainResult) =
-        let missing =
-                conversionMissing assetResult
-                    <> conversionMissing liabilityResult
-                    <> conversionMissing gainResult
-            point = do
-                gain <- conversionValue gainResult
-                pure
+    toPerformance period worthPoint =
+        case (NonEmpty.nonEmpty (Set.toList missing), knownWorth invested) of
+            (Nothing, Just netInvestment) ->
+                Converted
                     PerformancePoint
                         { period = reportPeriodKey period
                         , startDate = reportPeriodStart period
-                        , netInvestment = worthPoint.net - gain
+                        , netInvestment
                         , netWorth = worthPoint.net
-                        , gainLoss = gain
+                        , gainLoss = worthPoint.net - netInvestment
                         }
-         in case NonEmpty.nonEmpty (Set.toList missing) of
-                Just uncoverted -> Unconverted uncoverted
-                Nothing -> maybe NotApplicable Converted point
+            (Just unconverted, _) -> Unconverted unconverted
+            (Nothing, Nothing) -> NotApplicable
+      where
+        invested = netInvestmentOn (reportPeriodEnd period)
+        missing = worthPoint.missing <> Set.fromList (unpricedIn invested)
+    unpricedIn invested = [commodity | Unpriced commodity _ <- Set.toList (unknownsIn invested)]

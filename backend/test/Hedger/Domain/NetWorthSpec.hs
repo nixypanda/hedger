@@ -2,25 +2,32 @@ module Hedger.Domain.NetWorthSpec (
     netWorthSpec,
 ) where
 
+import Data.Decimal (Decimal)
 import Data.Foldable (for_)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Data.Time (addGregorianMonthsClip)
-import Hedgehog (Property, cover, forAll, property, (===))
+import Data.Time (Day, addGregorianMonthsClip, fromGregorian)
+import Hedgehog (Gen, Property, cover, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Hedgehog (testProperty)
 
+import Hledger.Data.Amount (mixed, num)
+import Hledger.Data.Posting (nullposting)
+import Hledger.Data.Transaction (nulltransaction, txnTieKnot)
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Domain.Account (DisplayDepth (..))
 import Hedger.Domain.Cashflow (CashflowFigures (..), computeCashflow)
 import Hedger.Domain.NetWorth (
     NetWorthFigures (..),
+    PerformancePoint (..),
     TimelinePoint (..),
     computeNetWorth,
  )
 import Hedger.Domain.Period (Cadence (..), lastMaybe)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), mkSnapshot)
 import Hedger.Generators (
     LedgerEntry (..),
     accountsOfTypes,
@@ -29,7 +36,9 @@ import Hedger.Generators (
     genCadence,
     genFiscalStart,
     genLedgerEntries,
+    genPriceDirective,
     genSnapshot,
+    pricedSnapshot,
     typedSnapshot,
  )
 import Hedger.TestHelpers (lastEntryDay, sumQuantities)
@@ -58,6 +67,21 @@ netWorthSpec =
             , testProperty
                 "a fiscal year ends with the balances of its last month"
                 yearEndsWithItsLastMonth
+            ]
+        , testGroup
+            "net investment and gain"
+            [ testProperty
+                "a repaid foreign loan leaves a gain or loss, not an investment"
+                repaidLoanIsNotInvested
+            , testProperty
+                "a later price moves the gain, not the investment"
+                laterPriceIsGain
+            , testProperty
+                "a foreign salary is worth its written cost, else its rate that day"
+                foreignSalaryKeepsItsWorth
+            , testProperty
+                "legs dated apart create no gain in between"
+                legsDatedApartAreNoGain
             ]
         ]
 
@@ -167,3 +191,135 @@ netWorthFiguresAt period snapshot cadence depth =
         period
         depth
         depth
+
+repaidLoanIsNotInvested :: Property
+repaidLoanIsNotInvested =
+    property $ do
+        entries <- forAll genLedgerEntries
+        amount <- forAll genWhole
+        (taken, repaid) <- forAll ((,) <$> genRate <*> genRate)
+        cover 50 "the rate moved" (taken /= repaid)
+        let borrowing =
+                [ foreignLeg march "liabilities:loan:home" (negate amount) Nothing
+                , domesticLeg march "assets:bank:checking" (amount * taken)
+                ]
+            repayment =
+                [ foreignLeg may "liabilities:loan:home" amount Nothing
+                , domesticLeg may "assets:bank:checking" (negate (amount * repaid))
+                ]
+            withLoan = extended [(march, taken), (may, repaid)] entries [borrowing, repayment]
+            (invested, gain) = investmentAndGain end (extended [] entries [])
+        investmentAndGain end withLoan === (invested, gain + amount * (taken - repaid))
+
+laterPriceIsGain :: Property
+laterPriceIsGain =
+    property $ do
+        entries <- forAll genLedgerEntries
+        units <- forAll genWhole
+        (cost, price) <- forAll ((,) <$> genRate <*> genRate)
+        let purchase =
+                [ foreignLeg march "assets:property:home" units (Just cost)
+                , domesticLeg march "assets:bank:checking" (negate (units * cost))
+                ]
+            pricedAt prices = investmentAndGain end (extended prices entries [purchase])
+            (invested, gain) = pricedAt [(march, cost)]
+        pricedAt [(march, cost), (may, price)]
+            === (invested, gain + units * (price - cost))
+
+foreignSalaryKeepsItsWorth :: Property
+foreignSalaryKeepsItsWorth =
+    property $ do
+        entries <- forAll genLedgerEntries
+        amount <- forAll genWhole
+        (rate, later) <- forAll ((,) <$> genRate <*> genRate)
+        written <- forAll (Gen.maybe genRate)
+        let salary =
+                [ foreignLeg march "assets:bank:checking" amount written
+                , foreignLeg march "income:salary" (negate amount) written
+                ]
+            worth = fromMaybe rate written
+            (invested, gain) = investmentAndGain end (extended [] entries [])
+        investmentAndGain end (extended [(march, rate), (may, later)] entries [salary])
+            === (invested + amount * worth, gain + amount * (later - worth))
+
+legsDatedApartAreNoGain :: Property
+legsDatedApartAreNoGain =
+    property $ do
+        entries <- forAll genLedgerEntries
+        units <- forAll genWhole
+        cost <- forAll genRate
+        to <- forAll (Gen.element ["assets:property:home", "liabilities:card", "expenses:food"])
+        from <-
+            forAll $
+                Gen.element ["assets:bank:checking", "liabilities:loan:home", "income:salary"]
+        (first, second) <- forAll (Gen.element [(march, may), (may, march)])
+        let legs =
+                [ foreignLeg first to units (Just cost)
+                , domesticLeg second from (negate (units * cost))
+                ]
+            gainWith transactions =
+                snd (investmentAndGain april (extended [(january, cost)] entries transactions))
+        gainWith [legs] === gainWith []
+
+-- | Net investment and gain at the end of the timeline for an as-of day.
+investmentAndGain :: Day -> Snapshot -> (Decimal, Decimal)
+investmentAndGain day snapshot =
+    maybe (0, 0) (\point -> (point.netInvestment, point.gainLoss)) (lastMaybe figures.performance)
+  where
+    figures =
+        computeNetWorth
+            snapshot
+            snapshot.transactions
+            day
+            EveryMonth
+            displayCommodity
+            Nothing
+            Nothing
+            Depth1
+            Depth1
+
+extended :: [(Day, Decimal)] -> [LedgerEntry] -> [[Hledger.Posting]] -> Snapshot
+extended rates entries added =
+    mkSnapshot
+        base.journal{Hledger.jtxns = base.journal.jtxns <> fmap transaction added}
+        "md5:extended"
+  where
+    base = pricedSnapshot (uncurry (`genPriceDirective` foreignCommodity) <$> rates) entries
+    transaction postings =
+        txnTieKnot nulltransaction{Hledger.tdate = march, Hledger.tpostings = postings}
+
+foreignCommodity :: Text
+foreignCommodity = "EUR"
+
+foreignLeg :: Day -> Text -> Decimal -> Maybe Decimal -> Hledger.Posting
+foreignLeg day account quantity cost =
+    leg day account $
+        (num quantity)
+            { Hledger.acommodity = foreignCommodity
+            , Hledger.acost = Hledger.UnitCost . domestic <$> cost
+            }
+
+domesticLeg :: Day -> Text -> Decimal -> Hledger.Posting
+domesticLeg day account = leg day account . domestic
+
+domestic :: Decimal -> Hledger.Amount
+domestic quantity = (num quantity){Hledger.acommodity = displayCommodity}
+
+leg :: Day -> Text -> Hledger.Amount -> Hledger.Posting
+leg day account amount =
+    nullposting
+        { Hledger.paccount = account
+        , Hledger.pdate = Just day
+        , Hledger.pamount = mixed [amount]
+        }
+
+genWhole, genRate :: Gen Decimal
+genWhole = fromInteger <$> Gen.integral (Range.linear 1 1000)
+genRate = fromInteger <$> Gen.integral (Range.linear 1 9)
+
+january, march, april, may, end :: Day
+january = fromGregorian 2023 1 1
+march = fromGregorian 2024 3 10
+april = fromGregorian 2024 4 20
+may = fromGregorian 2024 5 10
+end = fromGregorian 2025 12 31
