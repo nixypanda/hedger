@@ -9,6 +9,7 @@ module Hedger.Domain.Internal.Cashflow (
 ) where
 
 import Data.Text (Text)
+import Data.Time (Day)
 
 import Hledger.Data.Types qualified as Hledger
 import Hledger.Reports.MultiBalanceReport qualified as HledgerMultiBalance
@@ -16,7 +17,7 @@ import Hledger.Reports.ReportOptions qualified as HledgerReportOptions
 
 import Hedger.Domain.Internal.Account (DisplayDepth (..))
 import Hedger.Domain.Internal.PeriodReport (periodicBalanceReport)
-import Hedger.Domain.Period (Granularity)
+import Hedger.Domain.Period (Cadence)
 import Hedger.Domain.Snapshot (Snapshot)
 
 {- | Both cashflow sides in a single report; 'Hedger.Domain.Internal.PeriodReport.reportSide'
@@ -25,14 +26,16 @@ splits it back apart. Deliberately unclipped, which that function's docs require
 incomeExpensePeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     HledgerMultiBalance.MultiBalanceReport
-incomeExpensePeriodicReport snapshot transactions granularity commodity =
+incomeExpensePeriodicReport snapshot transactions asOfDay cadence commodity =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Revenue, Hledger.Gain, Hledger.Expense]
         HledgerReportOptions.CalcChange
@@ -42,15 +45,17 @@ incomeExpensePeriodicReport snapshot transactions granularity commodity =
 incomeGainPeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     DisplayDepth ->
     HledgerMultiBalance.MultiBalanceReport
-incomeGainPeriodicReport snapshot transactions granularity commodity depth =
+incomeGainPeriodicReport snapshot transactions asOfDay cadence commodity depth =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Revenue, Hledger.Gain]
         HledgerReportOptions.CalcChange
@@ -60,15 +65,17 @@ incomeGainPeriodicReport snapshot transactions granularity commodity depth =
 expensePeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     DisplayDepth ->
     HledgerMultiBalance.MultiBalanceReport
-expensePeriodicReport snapshot transactions granularity commodity depth =
+expensePeriodicReport snapshot transactions asOfDay cadence commodity depth =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Expense]
         HledgerReportOptions.CalcChange

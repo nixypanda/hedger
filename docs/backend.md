@@ -19,7 +19,7 @@ backend/src/Hedger/
     Investment.hs            # investment and asset-class mappings
     InvestmentPerformance.hs # cost basis, return, gain attribution
     NetWorth.hs              # balance-sheet stock and return decomposition
-    Period.hs                # granularity and period math
+    Period.hs                # cadence and period math
     Snapshot.hs              # the immutable snapshot record
     Transaction.hs           # the main label of a transaction
     Valuation.hs             # display-commodity projection, warnings
@@ -39,6 +39,7 @@ backend/src/Hedger/
     Analytics.hs             # net-worth/cashflow/activity facade
     Common.hs                # shared application helpers, metadata
     Events.hs                # revision subscription for SSE
+    Granularity.hs           # monthly/yearly as a cadence
     Investments.hs           # investment query orchestration
     PageRequest.hs           # shared pagination/date-range parsing
     System.hs                # health, bootstrap, status
@@ -91,11 +92,15 @@ type AppM = ReaderT Env (ExceptT AppError IO)
 data Env = Env
     { config        :: Config
     , snapshotStore :: SnapshotStore
+    , ledgerId      :: Text
+    , today         :: IO Day
     }
 ```
 
-`requireSnapshot` reads the store and returns a `SnapshotContext` carrying the
-snapshot and its freshness (`Fresh` or `Stale error`). Handlers run in `AppM`
+`requireSnapshot` reads the store and the clock and returns a `SnapshotContext`
+carrying the snapshot, its freshness (`Fresh` or `Stale error`), and `asOfDay` (see
+"Reporting date"). `today` is the server's local date (it respects `TZ`); tests
+supply their own. Handlers run in `AppM`
 via `Interface.HTTP.Core.Common.runAction`, which converts `AppError` into the
 JSON error envelope. `runAppM` catches synchronous exceptions and maps them to
 `InternalError`, rethrowing asynchronous exceptions.
@@ -197,10 +202,9 @@ The domain layer uses hledger types directly. There is no anti-corruption layer 
 hledger *is* the domain vocabulary.
 
 - `Snapshot` — the immutable record containing the journal, transaction list,
-  account tree, latest journal date, and revision, with every account's type and
-  the commodities the journal uses as money resolved once. The latest journal date is the
-  latest transaction or posting date, whichever is later, because reports count
-  postings on their own dates.
+  account tree, and revision, with every account's type, the days with a posting or
+  a market price, and the commodities the journal uses as money resolved once.
+  `asOf` finds the reporting date and `throughDay` gives the ledger as it stood then.
 - `Account` — account tree traversal, direct/subtree balances, valuation
   projection with completeness status. Quantities below 0.000001 are rounding
   dust and do not make a valuation partial.
@@ -228,9 +232,33 @@ hledger *is* the domain vocabulary.
 - `Valuation` — display-commodity conversion using dated market prices. Missing
   prices produce a `Conversion` with `value = Nothing` and a populated `missing`
   set, plus a `ConversionWarning`.
-- `Period` — granularity (monthly/yearly), period-window math, fiscal years.
+- `Period` — report periods for a `Cadence` (`EveryMonth` or `EveryFiscalYear` with
+  its first month), period-window math.
 - `Xirr` — the XIRR solver over dated cash flows.
 - `Error` — domain error types.
+
+### Reporting date
+
+`Snapshot.asOf` answers what "now" means: the latest posting date or `P` directive
+date that is not after today, or today if there is none. The application resolves
+it once per request and passes it to the calculations, which never read the clock.
+
+- Postings after it count in no figure, and later prices value nothing. They stay
+  in the transaction list and the account register. A register row's balance is what
+  the account holds once that row is posted, so rows after the reporting date show
+  the planned balance; the account tree shows the balance on the reporting date.
+- A timeline always ends with the period that contains it.
+- It can move without a journal change, so the published revision is
+  `<journal revision>@<reporting date>`, and the SSE stream checks every 15 seconds
+  whether it moved. A transaction cursor from before is then rejected as stale.
+
+### Fiscal years
+
+`Application.Granularity` turns a request's `monthly` or `yearly` into a `Cadence`
+with the ledger's fiscal start. Yearly therefore means the fiscal year in every
+report. A year's key is the calendar year it starts in, and its figures cover all of
+its months up to the reporting date: flows are the sum of its months, balances are
+those at its end.
 
 ### Account types
 
@@ -479,7 +507,7 @@ single main `classification` label.
 POST /api/v1/ledgers/{id}/investments/query -> InvestmentsResponse
 ```
 
-Supports account-prefix drill-down, monthly/yearly granularity, and breadcrumb
+Supports account-prefix drill-down, monthly/fiscal-year granularity, and breadcrumb
 navigation within the account prefixes configured under
 `investments.assetClasses`.
 

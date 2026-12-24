@@ -123,8 +123,8 @@ detail.
 Each ledger has its own snapshot:
 
 1. Its `SnapshotStore` reads the journal and all `include`s and builds an immutable
-   `Snapshot` containing the journal, transactions, account tree, latest journal
-   date, and revision.
+   `Snapshot` containing the journal, transactions, account tree, and
+   revision.
 2. Each store's state lives in an STM `TVar` as
    `NotLoaded | LoadFailed error | Fresh snapshot | Stale snapshot error`, so a
    snapshot and its published revision can never be observed independently.

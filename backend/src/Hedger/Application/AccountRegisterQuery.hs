@@ -6,7 +6,7 @@ module Hedger.Application.AccountRegisterQuery (
 ) where
 
 import Data.Text (Text)
-import Data.Time (addDays, fromGregorian)
+import Data.Time (addDays)
 
 import Hledger.Data.AccountName qualified as HledgerAccountName
 import Hledger.Data.Types qualified as Hledger
@@ -52,7 +52,7 @@ registerPage snapshot resolvedCommodity request = do
             )
             request.cursor
     let accountQuery = accountQueryFor canonicalAccount
-        reportSpec = reportSpecFor snapshot request.dateRange
+        reportSpec = reportSpecFor request.dateRange
         rawReport = AccountReport.accountTransactionsReport reportSpec snapshot.journal accountQuery
         valuedReport =
             AccountReport.accountTransactionsReport
@@ -83,11 +83,10 @@ registerPage snapshot resolvedCommodity request = do
 accountQueryFor :: Text -> HledgerQuery.Query
 accountQueryFor = HledgerQuery.Acct . HledgerAccountName.accountNameToAccountRegex
 
-reportSpecFor :: Snapshot -> DateRange -> ReportOptions.ReportSpec
-reportSpecFor snapshot dateRange =
+reportSpecFor :: DateRange -> ReportOptions.ReportSpec
+reportSpecFor dateRange =
     ReportOptions.defreportspec
-        { ReportOptions._rsDay = maybe (fromGregorian 1970 1 1) id snapshot.latestJournalDate
-        , ReportOptions._rsQuery = dateQuery dateRange
+        { ReportOptions._rsQuery = dateQuery dateRange
         , ReportOptions._rsReportOpts =
             ReportOptions.defreportopts{ReportOptions.balanceaccum_ = ReportOptions.Historical}
         }

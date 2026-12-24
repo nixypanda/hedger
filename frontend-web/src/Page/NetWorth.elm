@@ -208,6 +208,7 @@ analysisConfig =
 analysisReport : Analytics.NetWorthResponse -> Analysis.Report
 analysisReport response =
     { displayCommodity = response.displayCommodity
+    , asOf = response.metadata.asOf
     , timeline = Analysis.TimelineAvailable response.timeline
     , positiveBreakdown = response.assetsBreakdown
     , negativeBreakdown = response.liabilitiesBreakdown
@@ -394,6 +395,7 @@ dashboardContent env data =
                         ]
                     , Timeline.netWorthPerformanceChart theme
                         { commodity = response.displayCommodity
+                        , asOf = response.metadata.asOf
                         , points = response.performance
                         , selected = data.selectedPerformance
                         , onSelect = PerformanceSelected

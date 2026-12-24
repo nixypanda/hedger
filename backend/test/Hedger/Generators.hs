@@ -9,6 +9,8 @@ module Hedger.Generators (
     LedgerEntry (..),
     genLedgerEntries,
     typedSnapshot,
+    pricedSnapshot,
+    genPricedLedger,
     accountTypeOf,
     accountsOfTypes,
     equityAccount,
@@ -27,6 +29,8 @@ module Hedger.Generators (
     genMonth,
     genDay,
     formatYearMonth,
+    genCadence,
+    genFiscalStart,
 
     -- * Accounts
     genAccountComponent,
@@ -40,6 +44,7 @@ module Hedger.Generators (
 
 import Data.Decimal (Decimal, realFracToDecimal)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -63,7 +68,15 @@ import Hedger.Domain.Investment (
     mkAccountName,
     mkAssetAccount,
  )
+import Hedger.Domain.Period (Cadence (..), MonthOfYear, mkMonthOfYear)
 import Hedger.Domain.Snapshot (Snapshot, mkSnapshot)
+
+genCadence :: Gen Cadence
+genCadence =
+    Gen.choice [pure EveryMonth, EveryFiscalYear <$> genFiscalStart]
+
+genFiscalStart :: Gen MonthOfYear
+genFiscalStart = Gen.element (mapMaybe mkMonthOfYear [1 .. 12])
 
 genTransaction :: Gen Hledger.Transaction
 genTransaction = do
@@ -144,7 +157,9 @@ genIntentTransaction intent = do
             , Hledger.tpostings = postings
             }
 
--- | A date spanning roughly January 2024 through February 2025.
+{- | A date spanning roughly January 2024 through February 2025.
+Must span under 24 months, the length of the monthly timeline.
+-}
 genLedgerDate :: Gen Day
 genLedgerDate =
     addDays <$> Gen.integral (Range.linear 0 397) <*> pure (fromGregorian 2024 1 1)
@@ -242,6 +257,7 @@ typedAccounts =
     , ("liabilities:card", Hledger.Liability)
     , ("liabilities:loan:home", Hledger.Liability)
     , ("income:salary", Hledger.Revenue)
+    , ("income:gains", Hledger.Gain)
     , ("expenses:food", Hledger.Expense)
     , ("expenses:travel:rail", Hledger.Expense)
     , (equityAccount, Hledger.Equity)
@@ -275,10 +291,30 @@ genLedgerEntry = do
     signedUpTo limit = Gen.integral (Range.linearFrom 0 (negate limit) limit)
 
 typedSnapshot :: [LedgerEntry] -> Snapshot
-typedSnapshot entries =
+typedSnapshot = pricedSnapshot []
+
+-- | Entries in two currencies, one of which gains prices as time passes.
+genPricedLedger :: Gen ([Hledger.PriceDirective], [LedgerEntry])
+genPricedLedger =
+    (,)
+        <$> Gen.list (Range.linear 0 6) genPrice
+        <*> Gen.list (Range.linear 1 16) entry
+  where
+    foreignCommodity = "EUR"
+    genPrice = do
+        day <- genLedgerDate
+        genPriceDirective day foreignCommodity . fromInteger <$> Gen.integral (Range.linear 1 9)
+    entry = do
+        entryCommodity <- Gen.element [displayCommodity, foreignCommodity]
+        plain <- genLedgerEntry
+        pure plain{entryCommodity}
+
+pricedSnapshot :: [Hledger.PriceDirective] -> [LedgerEntry] -> Snapshot
+pricedSnapshot prices entries =
     mkSnapshot
         nulljournal
             { Hledger.jaccounttypes = Map.fromList typedAccounts
+            , Hledger.jpricedirectives = prices
             , Hledger.jtxns = zipWith entryTransaction [1 ..] entries
             }
         "md5:typed"

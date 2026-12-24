@@ -13,7 +13,7 @@ module Hedger.Domain.Internal.NetWorth (
 
 import Data.Decimal (Decimal)
 import Data.Text (Text)
-import Data.Time (addDays)
+import Data.Time (Day, addDays)
 
 import Hledger.Data.Period qualified as HledgerPeriod
 import Hledger.Data.Types qualified as Hledger
@@ -25,9 +25,9 @@ import Hledger.Reports.ReportOptions qualified as HledgerReportOptions
 
 import Hedger.Domain.Internal.Account (DisplayDepth (..))
 import Hedger.Domain.Internal.PeriodReport (periodicBalanceReport)
-import Hedger.Domain.Period (Granularity)
+import Hedger.Domain.Period (Cadence)
 import Hedger.Domain.Snapshot (Snapshot (..))
-import Hedger.Domain.Valuation (Conversion, complete, conversionFromMixed, requireComplete)
+import Hedger.Domain.Valuation (Conversion, conversionFromMixed, requireComplete)
 
 {- | Assets, cash and liabilities in a single report; each side is selected out
 of it afterwards by account type. Built unclipped so that summing a side's rows
@@ -36,14 +36,16 @@ still reproduces that side's totals.
 assetLiabilityPeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     HledgerMultiBalance.MultiBalanceReport
-assetLiabilityPeriodicReport snapshot transactions granularity commodity =
+assetLiabilityPeriodicReport snapshot transactions asOfDay cadence commodity =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Asset, Hledger.Cash, Hledger.Liability]
         HledgerReportOptions.CalcChange
@@ -53,15 +55,17 @@ assetLiabilityPeriodicReport snapshot transactions granularity commodity =
 assetCashPeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     DisplayDepth ->
     HledgerMultiBalance.MultiBalanceReport
-assetCashPeriodicReport snapshot transactions granularity commodity depth =
+assetCashPeriodicReport snapshot transactions asOfDay cadence commodity depth =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Asset, Hledger.Cash]
         HledgerReportOptions.CalcChange
@@ -71,15 +75,17 @@ assetCashPeriodicReport snapshot transactions granularity commodity depth =
 liabilityPeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     DisplayDepth ->
     HledgerMultiBalance.MultiBalanceReport
-liabilityPeriodicReport snapshot transactions granularity commodity depth =
+liabilityPeriodicReport snapshot transactions asOfDay cadence commodity depth =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Liability]
         HledgerReportOptions.CalcChange
@@ -89,55 +95,56 @@ liabilityPeriodicReport snapshot transactions granularity commodity depth =
 gainPeriodicReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     HledgerMultiBalance.MultiBalanceReport
-gainPeriodicReport snapshot transactions granularity commodity =
+gainPeriodicReport snapshot transactions asOfDay cadence commodity =
     periodicBalanceReport
         snapshot
         transactions
-        granularity
+        asOfDay
+        cadence
         commodity
         [Hledger.Asset, Hledger.Cash, Hledger.Liability]
         HledgerReportOptions.CalcGain
         HledgerReportOptions.Historical
         (Just Depth1)
 
-currentAssetCashBalance :: Snapshot -> [Hledger.Transaction] -> Text -> Conversion Decimal
-currentAssetCashBalance snapshot transactions commodity =
-    currentBalance snapshot transactions commodity [Hledger.Asset, Hledger.Cash]
+currentAssetCashBalance ::
+    Snapshot -> [Hledger.Transaction] -> Day -> Text -> Conversion Decimal
+currentAssetCashBalance snapshot transactions day commodity =
+    currentBalance snapshot transactions day commodity [Hledger.Asset, Hledger.Cash]
 
-currentLiabilityBalance :: Snapshot -> [Hledger.Transaction] -> Text -> Conversion Decimal
-currentLiabilityBalance snapshot transactions commodity =
-    fmap negate (currentBalance snapshot transactions commodity [Hledger.Liability])
+currentLiabilityBalance ::
+    Snapshot -> [Hledger.Transaction] -> Day -> Text -> Conversion Decimal
+currentLiabilityBalance snapshot transactions day commodity =
+    fmap negate (currentBalance snapshot transactions day commodity [Hledger.Liability])
 
 currentBalance ::
-    Snapshot -> [Hledger.Transaction] -> Text -> [Hledger.AccountType] -> Conversion Decimal
-currentBalance snapshot transactions commodity accountTypes =
-    case snapshot.latestJournalDate of
-        Nothing -> complete 0
-        Just day ->
-            let options =
-                    HledgerReportOptions.defreportopts
-                        { HledgerReportOptions.period_ = Hledger.PeriodTo (addDays 1 day)
-                        , HledgerReportOptions.value_ =
-                            Just (HledgerValuation.AtDate day (Just commodity))
-                        , HledgerReportOptions.balanceaccum_ = HledgerReportOptions.Historical
-                        , HledgerReportOptions.accountlistmode_ = HledgerReportOptions.ALFlat
-                        }
-                spec =
-                    HledgerReportOptions.defreportspec
-                        { HledgerReportOptions._rsReportOpts = options
-                        , HledgerReportOptions._rsDay = day
-                        , HledgerReportOptions._rsQuery =
-                            HledgerQuery.And
-                                [ HledgerQuery.Type accountTypes
-                                , HledgerQuery.Date
-                                    ( HledgerPeriod.periodAsDateSpan
-                                        (Hledger.PeriodTo (addDays 1 day))
-                                    )
-                                ]
-                        }
-                filteredJournal = snapshot.journal{Hledger.jtxns = transactions}
-                (_, total) = HledgerBalance.balanceReport spec filteredJournal
-             in requireComplete (conversionFromMixed commodity total)
+    Snapshot -> [Hledger.Transaction] -> Day -> Text -> [Hledger.AccountType] -> Conversion Decimal
+currentBalance snapshot transactions day commodity accountTypes =
+    let options =
+            HledgerReportOptions.defreportopts
+                { HledgerReportOptions.period_ = Hledger.PeriodTo (addDays 1 day)
+                , HledgerReportOptions.value_ =
+                    Just (HledgerValuation.AtDate day (Just commodity))
+                , HledgerReportOptions.balanceaccum_ = HledgerReportOptions.Historical
+                , HledgerReportOptions.accountlistmode_ = HledgerReportOptions.ALFlat
+                }
+        spec =
+            HledgerReportOptions.defreportspec
+                { HledgerReportOptions._rsReportOpts = options
+                , HledgerReportOptions._rsDay = day
+                , HledgerReportOptions._rsQuery =
+                    HledgerQuery.And
+                        [ HledgerQuery.Type accountTypes
+                        , HledgerQuery.Date
+                            ( HledgerPeriod.periodAsDateSpan
+                                (Hledger.PeriodTo (addDays 1 day))
+                            )
+                        ]
+                }
+        filteredJournal = snapshot.journal{Hledger.jtxns = transactions}
+        (_, total) = HledgerBalance.balanceReport spec filteredJournal
+     in requireComplete (conversionFromMixed commodity total)

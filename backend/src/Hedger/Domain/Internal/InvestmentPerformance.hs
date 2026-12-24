@@ -66,7 +66,6 @@ import Data.Time (Day, addDays)
 import Hledger.Data.AccountName qualified as HledgerAccountName
 import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Dates qualified as HledgerDates
-import Hledger.Data.DayPartition qualified as HledgerDayPartition
 import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Period qualified as HledgerPeriod
 import Hledger.Data.Types qualified as Hledger
@@ -81,18 +80,18 @@ import Hedger.Domain.Error (AppError (..))
 import Hedger.Domain.Investment (accountWithin)
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.Period (
-    Granularity (..),
-    epoch,
-    intervalFor,
+    Cadence (..),
     maximumMaybe,
     minimumMaybe,
-    periodsFromDateSpan,
+    periodContaining,
+    periodsBetween,
+    reportInterval,
     reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
     takeLast,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), throughDay)
 import Hedger.Domain.Valuation (completeDecimal, missingCommodities, valueMixedAt)
 import Hedger.Domain.Xirr qualified as Xirr
 
@@ -339,14 +338,17 @@ data ScopeScan = ScopeScan
     }
     deriving stock (Eq, Show)
 
+-- | Prepare every summary up to the as-of day. Later postings and prices are left out.
 prepareInvestmentPerformance ::
     Snapshot ->
+    Day ->
     Investment.AssetClassMappings ->
     Investment.InvestmentMappings ->
     Text ->
     InvestmentPerformanceContext
-prepareInvestmentPerformance snapshot assetClasses mappings commodity = context
+prepareInvestmentPerformance ledger asOfDay assetClasses mappings commodity = context
   where
+    snapshot = throughDay asOfDay ledger
     priceOracle = HledgerValuation.journalPriceOracle False snapshot.journal
     commodityStyles = HledgerJournal.journalCommodityStyles snapshot.journal
     valueAt day =
@@ -372,7 +374,7 @@ summaryAt ::
     InvestmentSummary
 summaryAt snapshot assetClasses mappings commodity scope day =
     summaryAtPrepared
-        (prepareInvestmentPerformance snapshot assetClasses mappings commodity)
+        (prepareInvestmentPerformance snapshot day assetClasses mappings commodity)
         scope
         day
 
@@ -394,8 +396,8 @@ summaryAtPrepared context scope day =
 one 'scopeScansAt' sweep instead of four journal scans per day.
 -}
 summariesAtPrepared ::
-    InvestmentPerformanceContext -> Maybe Text -> Granularity -> [Day] -> [InvestmentSummary]
-summariesAtPrepared context scope granularity days =
+    InvestmentPerformanceContext -> Maybe Text -> Cadence -> [Day] -> [InvestmentSummary]
+summariesAtPrepared context scope cadence days =
     List.zipWith4
         (summaryFromHoldings context scope)
         days
@@ -403,14 +405,14 @@ summariesAtPrepared context scope granularity days =
             context.snapshot.journal
             context.assetClasses
             scope
-            granularity
+            cadence
             days
         )
         ( holdingsSeriesAtWithJournal
             context.historicalCostJournal
             context.assetClasses
             scope
-            granularity
+            cadence
             days
         )
         (scopeScansAt context scope days)
@@ -887,19 +889,19 @@ holdingsSeriesAtWithJournal ::
     Hledger.Journal ->
     Investment.AssetClassMappings ->
     Maybe Text ->
-    Granularity ->
+    Cadence ->
     [Day] ->
     [Hledger.MixedAmount]
-holdingsSeriesAtWithJournal journal assetClasses scope granularity days =
+holdingsSeriesAtWithJournal journal assetClasses scope cadence days =
     case (minimumMaybe days, maximumMaybe days) of
         (Just earliest, Just latest) ->
             let periodStart =
-                    HledgerDayPartition.intervalBoundaryBefore (intervalFor granularity) earliest
+                    reportPeriodStart (periodContaining cadence earliest)
                 period = Hledger.PeriodBetween periodStart (addDays 1 latest)
                 options =
                     HledgerReportOptions.defreportopts
                         { HledgerReportOptions.period_ = period
-                        , HledgerReportOptions.interval_ = intervalFor granularity
+                        , HledgerReportOptions.interval_ = reportInterval cadence
                         , HledgerReportOptions.balanceaccum_ = HledgerReportOptions.Historical
                         , HledgerReportOptions.accountlistmode_ = HledgerReportOptions.ALFlat
                         , HledgerReportOptions.empty_ = True
@@ -1316,16 +1318,9 @@ isInvestmentAccount assetClasses scope name =
             Nothing -> True
 
 immediateChildren ::
-    Snapshot -> Investment.AssetClassMappings -> Maybe Text -> [Text]
-immediateChildren snapshot assetClasses scope =
-    childrenOf
-        scope
-        ( investmentAccountsAt
-            snapshot
-            assetClasses
-            scope
-            (fromMaybe epoch snapshot.latestJournalDate)
-        )
+    Snapshot -> Investment.AssetClassMappings -> Maybe Text -> Day -> [Text]
+immediateChildren snapshot assetClasses scope day =
+    childrenOf scope (investmentAccountsAt snapshot assetClasses scope day)
 
 {- | The account list is a parameter, not rediscovered here, so a single
 transactions x postings scan can serve both a parent's children and every
@@ -1343,29 +1338,21 @@ childrenOf scope accounts =
                 then Just (Text.intercalate ":" (take (length parentParts + 1) parts))
                 else Nothing
 
-reportPeriods :: Granularity -> [Hledger.Transaction] -> Day -> [(Text, Day, Day)]
-reportPeriods granularity transactions latest =
-    [ (reportPeriodKey period, reportPeriodStart period, min reportLastDay (reportPeriodEnd period))
+{- | The key, first day and last day of each timeline period, up to and including
+the one that contains the as-of day. That one ends on the as-of day.
+-}
+reportPeriods :: Cadence -> [Hledger.Transaction] -> Day -> [(Text, Day, Day)]
+reportPeriods cadence transactions asOfDay =
+    [ (reportPeriodKey period, reportPeriodStart period, min asOfDay (reportPeriodEnd period))
     | period <- selectedPeriods
     ]
   where
-    first = fromMaybe latest (minimumMaybe (fmap (.tdate) transactions))
-    reportPeriod = Hledger.PeriodBetween first (addDays 1 latest)
-    dateSpan = HledgerPeriod.periodAsDateSpan reportPeriod
-    periods = periodsFromDateSpan granularity dateSpan
+    firstDay = fromMaybe asOfDay (minimumMaybe (fmap (.tdate) transactions))
+    periods = periodsBetween cadence firstDay asOfDay
     selectedPeriods =
-        case granularity of
-            Monthly -> takeLast 24 periods
-            Yearly -> periods
-    journal = HledgerJournal.nulljournal{Hledger.jtxns = transactions}
-    reportSpec =
-        HledgerReportOptions.defreportspec
-            { HledgerReportOptions._rsDay = latest
-            , HledgerReportOptions._rsReportOpts =
-                HledgerReportOptions.defreportopts{HledgerReportOptions.period_ = reportPeriod}
-            }
-    reportLastDay =
-        fromMaybe latest (HledgerReportOptions.reportPeriodOrJournalLastDay reportSpec journal)
+        case cadence of
+            EveryMonth -> takeLast 24 periods
+            EveryFiscalYear _ -> periods
 
 validateScope :: Investment.InvestmentMappings -> Maybe Text -> Either AppError (Maybe Text)
 validateScope _ requested =

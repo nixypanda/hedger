@@ -4,8 +4,10 @@ module View.Analytics.Timeline exposing
     )
 
 import Data.Analytics exposing (PerformancePoint, TimelinePoint)
+import Data.Date exposing (Date)
 import Data.Decimal as Decimal
 import Data.Formatting as Formatting
+import Data.PeriodLabel as PeriodLabel
 import Element exposing (Element)
 import Element.Background as Background
 import Element.Border as Border
@@ -20,6 +22,7 @@ positiveNegativeTimelineChart :
     Theme
     ->
         { commodity : String
+        , asOf : Maybe Date
         , points : List TimelinePoint
         , selected : Maybe String
         , onSelect : String -> msg
@@ -40,14 +43,19 @@ positiveNegativeTimelineChart theme config =
             Cartesian.view theme
                 { availableWidth = config.availableWidth
                 , height = Tokens.chartHeightTimeline
-                , targetSlotWidth = 40
+                , targetSlotWidth =
+                    if List.any PeriodLabel.isYear config.points then
+                        52
+
+                    else
+                        40
                 , label = "Assets and liabilities timeline"
                 , items = config.points
                 , key = .period
-                , xLabel = .period >> Formatting.shortPeriod >> Just
+                , xLabel = PeriodLabel.tick >> Just
                 , describe =
                     \point ->
-                        point.period
+                        PeriodLabel.title config.asOf point
                             ++ ": "
                             ++ String.toLower config.positiveLabel
                             ++ " "
@@ -90,7 +98,7 @@ positiveNegativeTimelineChart theme config =
             |> Maybe.map
                 (\point ->
                     selectedPeriodDetails theme
-                        (Formatting.periodDisplayName point.period)
+                        (PeriodLabel.title config.asOf point)
                         [ { label = config.positiveLabel
                           , value = Formatting.formatDecimalDisplay config.commodity point.positive
                           , color = theme.positive
@@ -132,6 +140,7 @@ netWorthPerformanceChart :
     Theme
     ->
         { commodity : String
+        , asOf : Maybe Date
         , points : List PerformancePoint
         , selected : Maybe String
         , onSelect : String -> msg
@@ -153,10 +162,10 @@ netWorthPerformanceChart theme config =
                 , label = "Net investment and net worth timeline"
                 , items = config.points
                 , key = .period
-                , xLabel = .period >> Formatting.shortPeriod >> Just
+                , xLabel = PeriodLabel.tick >> Just
                 , describe =
                     \point ->
-                        point.period
+                        PeriodLabel.title config.asOf point
                             ++ ": net investment "
                             ++ Formatting.formatDecimalDisplay config.commodity point.netInvestment
                             ++ ", net worth "
@@ -212,7 +221,7 @@ netWorthPerformanceChart theme config =
                                 theme.negative
                     in
                     selectedPeriodDetails theme
-                        (Formatting.periodDisplayName point.period)
+                        (PeriodLabel.title config.asOf point)
                         [ { label = "Net investment"
                           , value =
                                 Formatting.formatDecimalDisplay

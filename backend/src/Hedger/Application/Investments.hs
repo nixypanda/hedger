@@ -24,6 +24,7 @@ import Hledger.Data.AccountName qualified as HledgerAccountName
 
 import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSnapshot)
 import Hedger.Application.Common (SnapshotMetadata, metadataFor)
+import Hedger.Application.Granularity (Granularity, cadenceFor)
 import Hedger.Config (Config (..))
 import Hedger.Domain.Error (AppError (InternalError))
 import Hedger.Domain.Investment qualified as Investment
@@ -42,8 +43,8 @@ import Hedger.Domain.InvestmentPerformance (
     summaryWarnings,
     validateScope,
  )
-import Hedger.Domain.Period (Granularity, epoch, lastMaybe)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Period (lastMaybe)
+import Hedger.Domain.Snapshot (throughDay)
 
 data InvestmentsRequest = InvestmentsRequest
     { granularity :: Granularity
@@ -101,18 +102,20 @@ investments request = do
     snapshotContext <- requireSnapshot
     config <- asks (.config)
     scope <- either throwError pure (validateScope config.investmentMappings request.accountPrefix)
-    let snapshot = snapshotContext.snapshot
+    let latest = snapshotContext.asOfDay
+        snapshot = throughDay latest snapshotContext.snapshot
+        cadence = cadenceFor config.fiscalYearStartMonth request.granularity
         responseMetadata = metadataFor snapshotContext
         commodity = fromMaybe config.defaultDisplayCommodity (request.displayCommodity >>= nonEmpty)
-        latest = fromMaybe epoch snapshot.latestJournalDate
         performance =
             prepareInvestmentPerformance
                 snapshot
+                latest
                 config.assetClassMappings
                 config.investmentMappings
                 commodity
         dataTransactions = investmentDataTransactions snapshot config.assetClassMappings scope
-        periods = reportPeriods request.granularity dataTransactions latest
+        periods = reportPeriods cadence dataTransactions latest
         investmentAccounts = investmentAccountsAt snapshot config.assetClassMappings scope latest
         childAccounts = childrenOf scope investmentAccounts
         allocationScopes =
@@ -125,7 +128,7 @@ investments request = do
             Map.fromList
                 ( zip
                     periodDays
-                    (summariesAtPrepared performance scope request.granularity periodDays)
+                    (summariesAtPrepared performance scope cadence periodDays)
                 )
         summaryScopes =
             List.nub

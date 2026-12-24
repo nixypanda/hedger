@@ -212,6 +212,7 @@ analysisConfig =
 analysisReport : Analytics.CashflowResponse -> Analysis.Report
 analysisReport response =
     { displayCommodity = response.displayCommodity
+    , asOf = response.metadata.asOf
     , timeline =
         if response.timelineAvailable then
             Analysis.TimelineAvailable response.timeline

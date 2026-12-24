@@ -132,7 +132,12 @@ fallbackRequest =
 
 sampleResponse : Register.Response
 sampleResponse =
-    { metadata = { revision = Just "revision-a", freshness = Freshness.Fresh, warnings = [] }
+    { metadata =
+        { revision = Just "revision-a"
+        , asOf = Nothing
+        , freshness = Freshness.Fresh
+        , warnings = []
+        }
     , displayCommodity = "INR"
     , entries = []
     , nextCursor = Nothing

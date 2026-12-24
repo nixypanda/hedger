@@ -23,6 +23,7 @@ import Hedger.Application.Events (
     StateSubscription,
     awaitNextState,
     eventStateId,
+    missedState,
     subscribeToStates,
  )
 
@@ -65,10 +66,10 @@ resumptionEvent resumption =
 nextServerEvent :: HeartbeatInterval -> StateSubscription -> IO ServerEvent
 nextServerEvent (HeartbeatInterval interval) subscription = do
     result <- race (awaitNextState subscription) (threadDelay interval)
-    pure $
-        case result of
-            Left state -> stateEvent state
-            Right () -> CommentEvent (byteString "heartbeat")
+    case result of
+        Left state -> pure (stateEvent state)
+        Right () ->
+            maybe (CommentEvent (byteString "heartbeat")) stateEvent <$> missedState subscription
 
 stateEvent :: EventState -> ServerEvent
 stateEvent state =

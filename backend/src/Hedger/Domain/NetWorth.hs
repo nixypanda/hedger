@@ -36,13 +36,13 @@ import Hedger.Domain.Internal.PeriodReport (
     wholeReport,
  )
 import Hedger.Domain.Period (
-    Granularity,
+    Cadence,
     ReportPeriod,
     lastMaybe,
     reportPeriodKey,
     reportPeriodStart,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot, postedThrough)
 import Hedger.Domain.Valuation (
     Conversion (..),
     complete,
@@ -77,7 +77,8 @@ data NetWorthFigures = NetWorthFigures
 computeNetWorth ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     Maybe Text ->
     Maybe Text ->
@@ -87,7 +88,8 @@ computeNetWorth ::
 computeNetWorth
     snapshot
     matched
-    granularity
+    asOfDay
+    cadence
     commodity
     positiveReq
     negativeReq
@@ -110,13 +112,14 @@ computeNetWorth
             , missing = historyMissing <> performanceMissing <> currentMissing
             }
       where
-        combinedReport = assetLiabilityPeriodicReport snapshot matched granularity commodity
+        posted = postedThrough asOfDay matched
+        combinedReport = assetLiabilityPeriodicReport snapshot posted asOfDay cadence commodity
         assetSide = reportSide snapshot [Hledger.Asset, Hledger.Cash] combinedReport
         liabilitySide = reportSide snapshot [Hledger.Liability] combinedReport
         -- CalcGain is a different balance calculation, so it cannot share the report above.
-        gainSide = wholeReport (gainPeriodicReport snapshot matched granularity commodity)
-        reportPeriods = reportPeriodsFrom granularity combinedReport
-        dataPeriods = periodsWithData granularity matched reportPeriods
+        gainSide = wholeReport (gainPeriodicReport snapshot posted asOfDay cadence commodity)
+        reportPeriods = reportPeriodsFrom cadence combinedReport
+        dataPeriods = periodsWithData cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         assetTotals = reportTotals commodity assetSide
         liabilityTotals = fmap (fmap negate) (reportTotals commodity liabilitySide)
@@ -161,11 +164,10 @@ computeNetWorth
 
 {- | The KPI value of a periodic column series.
 
-The report journal drops price directives after the latest journal date, so
-@AtEnd@ of the final interval resolves the same price as @AtDate@ of that date;
-the final column is already the latest balance. What separates it from a KPI is
-only the completeness rule: a KPI is withheld unless every commodity converted,
-whereas the timeline reports a partial sum alongside its missing set.
+The last period contains the as-of day and the report journal holds nothing after
+it, so the final column is already the current balance. What separates it from a
+KPI is only the completeness rule: a KPI is withheld unless every commodity
+converted, whereas the timeline reports a partial sum alongside its missing set.
 -}
 strictLatest :: [Conversion Decimal] -> Conversion Decimal
 strictLatest = maybe (complete 0) requireComplete . lastMaybe

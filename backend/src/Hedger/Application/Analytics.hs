@@ -51,6 +51,7 @@ import Hedger.Application.Common (
     ledgerClassifier,
     metadataFor,
  )
+import Hedger.Application.Granularity (Granularity (..), cadenceFor)
 import Hedger.Application.TransactionQuery (parseHledgerQuery)
 import Hedger.Config (Config (..))
 import Hedger.Domain.Account (DisplayDepth (..))
@@ -80,7 +81,7 @@ import Hedger.Domain.NetWorth (
     TimelinePoint (..),
     computeNetWorth,
  )
-import Hedger.Domain.Period (Granularity (..), atIndex, epoch, monthOfYearValue, reportPeriodKey)
+import Hedger.Domain.Period (atIndex, epoch, monthOfYearValue, reportPeriodKey)
 import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
@@ -188,14 +189,16 @@ netWorth :: AnalyticsRequest -> AppM NetWorthReport
 netWorth request = do
     snapshotContext <- requireSnapshot
     commodity <- resolvedCommodity request.displayCommodity
+    fiscalStart <- asks (.config.fiscalYearStartMonth)
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    matched <- parseTransactions snapshot request.query
+    matched <- parseTransactions snapshotContext request.query
     let figures =
             computeNetWorth
                 snapshot
                 matched
-                request.granularity
+                snapshotContext.asOfDay
+                (cadenceFor fiscalStart request.granularity)
                 commodity
                 request.positivePeriod
                 request.negativePeriod
@@ -222,21 +225,23 @@ netWorth request = do
             , performance = figures.performance
             , incompletePeriods = figures.incompletePeriods
             , warnings = conversionWarnings figures.missing
-            , classifier = ledgerClassifier snapshot
+            , classifier = ledgerClassifier snapshotContext
             }
 
 cashflow :: AnalyticsRequest -> AppM CashflowReport
 cashflow request = do
     snapshotContext <- requireSnapshot
     commodity <- resolvedCommodity request.displayCommodity
+    fiscalStart <- asks (.config.fiscalYearStartMonth)
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    matched <- parseTransactions snapshot request.query
+    matched <- parseTransactions snapshotContext request.query
     let figures =
             computeCashflow
                 snapshot
                 matched
-                request.granularity
+                snapshotContext.asOfDay
+                (cadenceFor fiscalStart request.granularity)
                 commodity
                 request.positivePeriod
                 request.negativePeriod
@@ -256,7 +261,7 @@ cashflow request = do
             , expenseBreakdown =
                 categoryBreakdown figures.expenseBreakdownPeriod figures.expenseBreakdownItems
             , warnings = conversionWarnings figures.missing
-            , classifier = ledgerClassifier snapshot
+            , classifier = ledgerClassifier snapshotContext
             }
 
 activity :: ActivityRequest -> AppM ActivityReport
@@ -266,7 +271,7 @@ activity request = do
     fiscalStart <- asks (.config.fiscalYearStartMonth)
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    filtered <- parseTransactions snapshot request.query
+    filtered <- parseTransactions snapshotContext request.query
     activityPeriod <-
         either
             throwError
@@ -276,6 +281,7 @@ activity request = do
             computeActivity
                 snapshot
                 filtered
+                snapshotContext.asOfDay
                 commodity
                 request.kind
                 request.range
@@ -292,7 +298,7 @@ activity request = do
             , buckets = toActivityBuckets figures.buckets
             , warnings = conversionWarnings figures.missing
             , issues = Set.toAscList figures.issues
-            , classifier = ledgerClassifier snapshot
+            , classifier = ledgerClassifier snapshotContext
             }
 
 -- * Input resolution
@@ -306,11 +312,11 @@ nonEmpty value
     | Text.null (Text.strip value) = Nothing
     | otherwise = Just (Text.strip value)
 
-parseTransactions :: Snapshot -> Maybe Text -> AppM [Hledger.Transaction]
-parseTransactions snapshot requested = do
-    let canonical = Text.strip (fromMaybe "" requested)
-        reference = fromMaybe epoch snapshot.latestJournalDate
-    parsed <- either throwError pure (parseHledgerQuery reference canonical)
+parseTransactions :: SnapshotContext -> Maybe Text -> AppM [Hledger.Transaction]
+parseTransactions context requested = do
+    let snapshot = context.snapshot
+        canonical = Text.strip (fromMaybe "" requested)
+    parsed <- either throwError pure (parseHledgerQuery context.asOfDay canonical)
     -- Only the account-type-aware matcher can answer @type:@ queries.
     pure
         ( filter

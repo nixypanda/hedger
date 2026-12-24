@@ -137,9 +137,10 @@ full-journal cumulative passes.
 - **`AtEnd` is much cheaper than `AtThen`.** Valuing each accumulated column
   after the sum beat valuing every posting individually by 2.4x (727 ms vs
   ~303 ms at 50,000).
-- **The periodic window is truncated at the latest journal date**, and price
-  directives after that date are excluded from the report journal, so `AtEnd` of
-  the final interval and `AtDate latestJournalDate` resolve the same price.
+- **The periodic window ends at the reporting date** (`Snapshot.asOf`). Later
+  postings and price directives are excluded from the report journal, because
+  hledger extends the final interval to its boundary and would count them. `AtEnd`
+  of the final interval and `AtDate asOf` therefore resolve the same price.
 - **The XIRR solver evaluates NPV at 1025 fixed grid points per solve.** Hoisting
   per-evaluation constants took one solve from ~394 ms to ~43 ms at 50,000 flows.
 - **A deliberate date-ordering divergence.** The multi-scope sweep sorts

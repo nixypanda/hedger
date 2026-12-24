@@ -21,6 +21,7 @@ import Hedger.Application.Accounts (
     accountsTree,
  )
 import Hedger.Application.AppM (Env)
+import Hedger.Application.Common (SnapshotMetadata (..))
 import Hedger.Application.PageRequest (mkDateRange)
 import Hedger.Domain.Account qualified as Account
 import Hedger.Domain.Error (AppError)
@@ -170,7 +171,7 @@ toAccountsTree value =
     AccountsTreeResponse
         { metadata = toResponseMetadata value.metadata
         , displayCommodity = value.displayCommodity
-        , accounts = toAccountNode value.displayCommodity value.valuationDate <$> value.accounts
+        , accounts = toAccountNode value.displayCommodity value.metadata.asOfDay <$> value.accounts
         }
 
 toAccountNode :: Text -> Day -> AccountTreeNode -> AccountNodeDto

@@ -1,6 +1,6 @@
 module Hedger.Domain.Period (
     -- * Types
-    Granularity (..),
+    Cadence (..),
     MonthOfYear,
     mkMonthOfYear,
     monthOfYearValue,
@@ -16,14 +16,14 @@ module Hedger.Domain.Period (
     dayKey,
     monthPeriod,
     fiscalYearPeriod,
-    periodsFromDateSpan,
-    periodsFromReport,
+    periodContaining,
+    periodsBetween,
+    reportInterval,
     YearMonth,
     parseYearMonth,
     yearMonthParts,
     yearMonthStart,
     yearMonthMonth,
-    intervalFor,
 
     -- * List helpers
     takeLast,
@@ -35,18 +35,18 @@ module Hedger.Domain.Period (
 
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Time (Day, addDays, fromGregorian, toGregorian)
+import Data.Time (Day, addDays, addGregorianMonthsClip, fromGregorian, toGregorian)
 import Numeric.Natural (Natural)
 import Text.Read (readMaybe)
 
-import Hledger.Data.DayPartition qualified as HledgerDayPartition
 import Hledger.Data.Types qualified as Hledger
-import Hledger.Reports.ReportOptions qualified as HledgerReportOptions
 
--- | The reporting cadence shared by the analytics and investment timelines.
-data Granularity
-    = Monthly
-    | Yearly
+{- | How often the analytics and investment timelines report. A yearly timeline
+cannot be asked for without saying when the year starts.
+-}
+data Cadence
+    = EveryMonth
+    | EveryFiscalYear MonthOfYear
     deriving stock (Eq, Show)
 
 -- | A calendar month in @[1, 12]@.
@@ -88,7 +88,9 @@ epoch :: Day
 epoch = fromGregorian 1970 1 1
 
 monthStart :: Day -> Day
-monthStart = HledgerDayPartition.intervalBoundaryBefore (Hledger.Months 1)
+monthStart day =
+    let (year, month, _) = toGregorian day
+     in fromGregorian year month 1
 
 monthKey :: Day -> Text
 monthKey day =
@@ -99,59 +101,47 @@ dayKey :: Day -> Text
 dayKey = Text.pack . show
 
 monthPeriod :: Day -> ReportPeriod
-monthPeriod = periodContaining (Hledger.Months 1) monthKey
+monthPeriod = periodContaining EveryMonth
 
+-- | A fiscal year identified by its first month, as the activity report names it.
 fiscalYearPeriod :: MonthOfYear -> Day -> ReportPeriod
-fiscalYearPeriod startMonth =
-    periodContaining (Hledger.MonthAndDay (monthOfYearValue startMonth) 1) monthKey
+fiscalYearPeriod startMonth day =
+    let period = periodContaining (EveryFiscalYear startMonth) day
+     in period{key = monthKey period.start}
 
-periodsFromDateSpan :: Granularity -> Hledger.DateSpan -> [ReportPeriod]
-periodsFromDateSpan granularity dateSpan =
-    maybe
-        []
-        (fmap (uncurry (reportPeriod granularity)) . HledgerDayPartition.dayPartitionToList)
-        (HledgerDayPartition.splitSpan True (intervalFor granularity) dateSpan)
+{- | A fiscal year is keyed by the calendar year it starts in.
 
-periodsFromReport ::
-    Granularity -> Hledger.Journal -> HledgerReportOptions.ReportSpec -> [ReportPeriod]
-periodsFromReport granularity journal reportSpec =
-    maybe
-        []
-        (fmap (uncurry (reportPeriod granularity)) . HledgerDayPartition.dayPartitionToList)
-        partition
+hledger cannot supply these periods: its @MonthAndDay@ interval starts at the
+next such date instead of the one before.
+-}
+periodContaining :: Cadence -> Day -> ReportPeriod
+periodContaining cadence day =
+    case cadence of
+        EveryMonth ->
+            let start = monthStart day
+             in mkReportPeriod (monthKey start) start (lastDayAfter 1 start)
+        EveryFiscalYear startMonth ->
+            let (year, month, _) = toGregorian day
+                startYear = if month >= monthOfYearValue startMonth then year else year - 1
+                start = fromGregorian startYear (monthOfYearValue startMonth) 1
+             in mkReportPeriod (Text.pack (show startYear)) start (lastDayAfter 12 start)
   where
-    options = reportSpec._rsReportOpts{HledgerReportOptions.interval_ = intervalFor granularity}
-    (_, partition) =
-        HledgerReportOptions.reportSpan
-            journal
-            reportSpec{HledgerReportOptions._rsReportOpts = options}
+    lastDayAfter months = addDays (-1) . addGregorianMonthsClip months
 
-periodContaining :: Hledger.Interval -> (Day -> Text) -> Day -> ReportPeriod
-periodContaining interval keyFor day =
-    case HledgerDayPartition.splitSpan True interval enclosingSpan of
-        Just partition ->
-            let (start, end) = HledgerDayPartition.dayPartitionFind day partition
-                periodStart = maybe day id start
-             in mkReportPeriod (keyFor periodStart) periodStart end
-        Nothing -> mkReportPeriod (keyFor day) day day
-  where
-    enclosingSpan =
-        Hledger.DateSpan (Just (Hledger.Exact day)) (Just (Hledger.Exact (addDays 1 day)))
+-- | Every period from the one containing the first day to the one containing the last.
+periodsBetween :: Cadence -> Day -> Day -> [ReportPeriod]
+periodsBetween cadence first final =
+    takeWhile
+        ((<= final) . (.start))
+        (iterate (periodContaining cadence . addDays 1 . (.end)) (periodContaining cadence first))
 
-intervalFor :: Granularity -> Hledger.Interval
-intervalFor Monthly = Hledger.Months 1
-intervalFor Yearly = Hledger.Years 1
-
-reportPeriod :: Granularity -> Day -> Day -> ReportPeriod
-reportPeriod granularity start end =
-    mkReportPeriod keyValue start end
-  where
-    keyValue =
-        case granularity of
-            Monthly -> monthKey start
-            Yearly ->
-                let (year, _, _) = toGregorian start
-                 in Text.pack (show year)
+{- | The matching hledger interval for a report whose span starts with one of
+these periods. hledger then counts whole years from that start.
+-}
+reportInterval :: Cadence -> Hledger.Interval
+reportInterval = \case
+    EveryMonth -> Hledger.Months 1
+    EveryFiscalYear _ -> Hledger.Years 1
 
 {- | A validated @YYYY-MM@. The constructor is not exported, so the month is
 always in @[1, 12]@ and the text form is canonical.

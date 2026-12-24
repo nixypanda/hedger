@@ -4,7 +4,8 @@ module Hedger.Domain.NetWorthSpec (
 
 import Data.Foldable (for_)
 import Data.Text (Text)
-import Hedgehog (Gen, Property, cover, forAll, property, (===))
+import Data.Time (addGregorianMonthsClip)
+import Hedgehog (Property, cover, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.Hedgehog (testProperty)
@@ -18,18 +19,20 @@ import Hedger.Domain.NetWorth (
     TimelinePoint (..),
     computeNetWorth,
  )
-import Hedger.Domain.Period (Granularity (..))
+import Hedger.Domain.Period (Cadence (..), lastMaybe)
 import Hedger.Domain.Snapshot (Snapshot (..))
 import Hedger.Generators (
     LedgerEntry (..),
     accountsOfTypes,
     displayCommodity,
     equityAccount,
+    genCadence,
+    genFiscalStart,
     genLedgerEntries,
     genSnapshot,
     typedSnapshot,
  )
-import Hedger.TestHelpers (sumQuantities)
+import Hedger.TestHelpers (lastEntryDay, sumQuantities)
 
 netWorthSpec :: TestTree
 netWorthSpec =
@@ -52,6 +55,9 @@ netWorthSpec =
             , testProperty
                 "without equity postings, net worth changes by each month's cashflow"
                 netWorthStepsAreCashflow
+            , testProperty
+                "a fiscal year ends with the balances of its last month"
+                yearEndsWithItsLastMonth
             ]
         ]
 
@@ -63,21 +69,21 @@ postingMovesNetWorth =
         account <-
             forAll . Gen.element $
                 accountsOfTypes [Hledger.Asset, Hledger.Cash, Hledger.Liability]
-        granularity <- forAll genGranularity
+        cadence <- forAll genCadence
         let added = template{entryTo = account, entryFrom = equityAccount}
             netWorthOf ledger =
-                (netWorthFigures (typedSnapshot ledger) granularity Depth1).currentNetWorth
+                (netWorthFigures (typedSnapshot ledger) cadence Depth1).currentNetWorth
         netWorthOf (added : entries) === fmap (+ added.entryQuantity) (netWorthOf entries)
 
 breakdownsMatchTimeline :: Property
 breakdownsMatchTimeline =
     property $ do
         entries <- forAll genLedgerEntries
-        granularity <- forAll genGranularity
+        cadence <- forAll genCadence
         depth <- forAll (Gen.element depths)
         let snapshot = typedSnapshot entries
-        for_ (netWorthFigures snapshot granularity depth).timeline $ \point -> do
-            let selected = netWorthFiguresAt (Just point.period) snapshot granularity depth
+        for_ (netWorthFigures snapshot cadence depth).timeline $ \point -> do
+            let selected = netWorthFiguresAt (Just point.period) snapshot cadence depth
             sumQuantities selected.assetsBreakdownItems === point.positive
             sumQuantities selected.liabilitiesBreakdownItems === point.negative
 
@@ -86,7 +92,7 @@ netWorthStepsAreCashflow =
     property $ do
         entries <- forAll (Gen.filter (not . null) (filter withoutEquity <$> genLedgerEntries))
         let snapshot = typedSnapshot entries
-            worths = (.net) <$> (netWorthFigures snapshot Monthly Depth1).timeline
+            worths = (.net) <$> (netWorthFigures snapshot EveryMonth Depth1).timeline
             flows = (.net) <$> (monthlyCashflow snapshot).timeline
         cover 30 "several months" (length worths > 2)
         zipWith (-) worths (0 : worths) === flows
@@ -96,27 +102,42 @@ netWorthStepsAreCashflow =
         computeCashflow
             snapshot
             snapshot.transactions
-            Monthly
+            (lastEntryDay snapshot)
+            EveryMonth
             displayCommodity
             Nothing
             Nothing
             Depth1
             Depth1
 
+yearEndsWithItsLastMonth :: Property
+yearEndsWithItsLastMonth =
+    property $ do
+        entries <- forAll genLedgerEntries
+        fiscalStart <- forAll genFiscalStart
+        let snapshot = typedSnapshot entries
+            months = (netWorthFigures snapshot EveryMonth Depth1).timeline
+            years = (netWorthFigures snapshot (EveryFiscalYear fiscalStart) Depth1).timeline
+            lastMonthOf year =
+                lastMaybe (filter ((< nextYear year) . (.startDate)) months)
+        cover 10 "several years" (length years > 1)
+        for_ years $ \year ->
+            Just (balances year) === fmap balances (lastMonthOf year)
+  where
+    nextYear year = addGregorianMonthsClip 12 year.startDate
+    balances point = (point.positive, point.negative, point.net)
+
 depths :: [DisplayDepth]
 depths = [Depth1, Depth2, Depth3, Depth4]
-
-genGranularity :: Gen Granularity
-genGranularity = Gen.element [Monthly, Yearly]
 
 assetsDepthInvariance :: Property
 assetsDepthInvariance =
     property $ do
         snapshot <- forAll genSnapshot
-        granularity <- forAll genGranularity
+        cadence <- forAll genCadence
         let totalAt depth =
                 sumQuantities
-                    (netWorthFigures snapshot granularity depth).assetsBreakdownItems
+                    (netWorthFigures snapshot cadence depth).assetsBreakdownItems
         for_ depths $ \depth ->
             totalAt depth === totalAt Depth1
 
@@ -124,22 +145,23 @@ liabilitiesDepthInvariance :: Property
 liabilitiesDepthInvariance =
     property $ do
         snapshot <- forAll genSnapshot
-        granularity <- forAll genGranularity
+        cadence <- forAll genCadence
         let totalAt depth =
                 sumQuantities
-                    (netWorthFigures snapshot granularity depth).liabilitiesBreakdownItems
+                    (netWorthFigures snapshot cadence depth).liabilitiesBreakdownItems
         for_ depths $ \depth ->
             totalAt depth === totalAt Depth1
 
-netWorthFigures :: Snapshot -> Granularity -> DisplayDepth -> NetWorthFigures
+netWorthFigures :: Snapshot -> Cadence -> DisplayDepth -> NetWorthFigures
 netWorthFigures = netWorthFiguresAt Nothing
 
-netWorthFiguresAt :: Maybe Text -> Snapshot -> Granularity -> DisplayDepth -> NetWorthFigures
-netWorthFiguresAt period snapshot granularity depth =
+netWorthFiguresAt :: Maybe Text -> Snapshot -> Cadence -> DisplayDepth -> NetWorthFigures
+netWorthFiguresAt period snapshot cadence depth =
     computeNetWorth
         snapshot
         snapshot.transactions
-        granularity
+        (lastEntryDay snapshot)
+        cadence
         displayCommodity
         period
         period

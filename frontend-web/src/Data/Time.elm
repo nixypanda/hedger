@@ -1,12 +1,9 @@
 module Data.Time exposing
     ( Depth(..)
-    , FiscalYearStartMonth(..)
     , Month(..)
     , Period(..)
     , depthFromInt
     , depthValue
-    , fiscalYearStartMonthFromInt
-    , fiscalYearStartMonthValue
     , monthFromDate
     , monthFromString
     , monthToString
@@ -33,10 +30,6 @@ type Period
 
 type Depth
     = Depth Int
-
-
-type FiscalYearStartMonth
-    = FiscalYearStartMonth Int
 
 
 monthFromDate : Date -> Month
@@ -122,17 +115,3 @@ depthFromInt value =
 
     else
         Nothing
-
-
-fiscalYearStartMonthFromInt : Int -> Maybe FiscalYearStartMonth
-fiscalYearStartMonthFromInt value =
-    if value >= 1 && value <= 12 then
-        Just (FiscalYearStartMonth value)
-
-    else
-        Nothing
-
-
-fiscalYearStartMonthValue : FiscalYearStartMonth -> Int
-fiscalYearStartMonthValue (FiscalYearStartMonth value) =
-    value

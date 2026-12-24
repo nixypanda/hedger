@@ -55,6 +55,7 @@ frontend-web/
       Granularity.elm         # monthly/yearly
       Metadata.elm            # response metadata
       Paginated.elm           # paginated state machine
+      PeriodLabel.elm         # names of months and fiscal years
       Quantity.elm            # quantity formatting
       Revision.elm            # journal revision matching
       Status.elm              # data status types
@@ -247,7 +248,8 @@ Default dashboard. Fetches `POST /api/v1/ledgers/{id}/net-worth/query`.
 - Net Worth, Assets, and Liabilities KPI cards with absolute/percentage changes
   and sparkline trends.
 - Performance chart (Net Investment vs Net Worth over time).
-- Monthly/yearly granularity toggle.
+- Monthly/yearly granularity toggle. A year is the ledger's fiscal year, which
+  starts at its timeline point's `startDate`.
 - Assets and liabilities breakdowns with category depth 1–4 and `Other`
   grouping.
 - Asset and liability activity calendars with typed movements.
@@ -296,7 +298,8 @@ Account-level ledger. Fetches `GET /api/v1/ledgers/{id}/accounts/{name}/register
 
 - Date-range filtering (from/to).
 - Cursor-based pagination with Load More.
-- Month-grouped entries with running balances.
+- Month-grouped entries with running balances. Entries after `metadata.asOf` are
+  marked "Upcoming".
 - Transaction detail expansion, wide and narrow layouts.
 
 ### Transactions (`Page.Transactions`)
@@ -342,7 +345,9 @@ separate opaque state machine (`NotAsked`, `Loading`, `Loaded`, `LoadingMore`,
 
 Every API response includes `ResponseMetadata`:
 
-- `revision` — the journal revision that produced the response.
+- `revision` — the journal revision that produced the response, with the reporting
+  date.
+- `asOf` — the reporting date: the figures describe this day.
 - `freshness` — `Fresh`, `Refreshing`, `Stale`, `Partial`, or `Unavailable`.
 - `warnings` — structured conversion or calculation warnings.
 

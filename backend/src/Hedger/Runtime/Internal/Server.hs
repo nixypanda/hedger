@@ -12,6 +12,7 @@ import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.IO qualified as Text
+import Data.Time (Day, LocalTime (localDay), ZonedTime (zonedTimeToLocalTime), getZonedTime)
 import Network.Wai (Application, Middleware)
 import Network.Wai.Handler.Warp (
     defaultSettings,
@@ -93,12 +94,27 @@ productionMiddleware = requestContextMiddleware
 
 coreApplication :: Config -> SnapshotStore -> Application
 coreApplication configuration store =
-    application Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+    application
+        Env
+            { config = configuration
+            , snapshotStore = store
+            , ledgerId = "default"
+            , today = localToday
+            }
 
 ledgerApplication :: LedgerId -> Config -> SnapshotStore -> Application
 ledgerApplication selectedId configuration store =
     application
-        Env{config = configuration, snapshotStore = store, ledgerId = ledgerIdText selectedId}
+        Env
+            { config = configuration
+            , snapshotStore = store
+            , ledgerId = ledgerIdText selectedId
+            , today = localToday
+            }
+
+-- | The calendar day where the server runs, which @TZ@ can override.
+localToday :: IO Day
+localToday = localDay . zonedTimeToLocalTime <$> getZonedTime
 
 runServer :: Catalog -> IO ()
 runServer catalog = do

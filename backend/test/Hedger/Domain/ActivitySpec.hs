@@ -15,7 +15,6 @@ import Data.Time (Day, addDays, addGregorianMonthsClip, fromGregorian)
 import Hedgehog (
     Gen,
     Property,
-    PropertyT,
     assert,
     evalEither,
     failure,
@@ -64,7 +63,7 @@ import Hedger.Domain.ActivityEvent (
 import Hedger.Domain.ActivityEvent qualified as ActivityEvent
 import Hedger.Domain.Cashflow (CashflowFigures (..), TimelinePoint (..), computeCashflow)
 import Hedger.Domain.Period (
-    Granularity (..),
+    Cadence (..),
     MonthOfYear,
     ReportPeriod,
     mkMonthOfYear,
@@ -79,15 +78,16 @@ import Hedger.Domain.Transaction qualified as Transaction
 import Hedger.Generators (
     displayCommodity,
     formatYearMonth,
-    genLedgerEntries,
+    genFiscalStart,
     genMonth,
+    genPricedLedger,
     genSnapshot,
     genYear,
-    typedSnapshot,
+    pricedSnapshot,
  )
 import Hedger.Infrastructure.SnapshotStore (loadSnapshot)
 import Hedger.SyntheticTransactions (mkSnapshot)
-import Hedger.TestHelpers (sumQuantities)
+import Hedger.TestHelpers (lastEntryDay, sumQuantities)
 
 activitySpec :: TestTree
 activitySpec =
@@ -107,6 +107,9 @@ activitySpec =
             , testProperty "a malformed YYYY-MM is rejected" fiscalYearMalformed
             ]
         , testProperty "activity and cashflow agree on every month" activityAgreesWithCashflow
+        , testProperty
+            "activity and cashflow agree on every fiscal year"
+            yearlyActivityAgreesWithCashflow
         , testGroup
             "computeActivity direction breakdown"
             [ testCase "asset activity splits a day into acquire/rebalance/dispose" assetDirections
@@ -285,6 +288,7 @@ checkMultiFundPurchase snapshot purchase = do
             case ( computeActivity
                     snapshot
                     [purchase]
+                    (lastEntryDay snapshot)
                     "INR"
                     AssetActivity
                     MonthActivity
@@ -384,6 +388,7 @@ unpricedTransfer = do
                     computeActivity
                         snapshot
                         [transfer]
+                        (lastEntryDay snapshot)
                         "R"
                         AssetActivity
                         MonthActivity
@@ -410,6 +415,7 @@ ambiguousTransfer = do
                     computeActivity
                         snapshot
                         [transfer]
+                        (lastEntryDay snapshot)
                         "R"
                         AssetActivity
                         MonthActivity
@@ -653,6 +659,7 @@ activityFigures kind transactions =
                 ( computeActivity
                     (mkSnapshot transactions)
                     transactions
+                    (lastEntryDay (mkSnapshot transactions))
                     "R"
                     kind
                     MonthActivity
@@ -662,11 +669,6 @@ activityFigures kind transactions =
 
 summariseDirection :: (ActivityDirection, [BreakdownItem]) -> (ActivityDirection, [(Text, Decimal)])
 summariseDirection (direction, items) = (direction, [(item.account, item.quantity) | item <- items])
-
-genFiscalStart :: Gen MonthOfYear
-genFiscalStart = do
-    month <- Gen.integral (Range.linear 1 12)
-    pure (validMonth month)
 
 validMonth :: Int -> MonthOfYear
 validMonth month = maybe (error "expected a valid calendar month") id (mkMonthOfYear month)
@@ -904,6 +906,7 @@ distinctBucketTransactions =
                         ( computeActivity
                             snapshot
                             snapshot.transactions
+                            (lastEntryDay snapshot)
                             displayCommodity
                             kind
                             MonthActivity
@@ -992,6 +995,7 @@ activityFiguresFor snapshot kind period depth =
         ( computeActivity
             snapshot
             snapshot.transactions
+            (lastEntryDay snapshot)
             displayCommodity
             kind
             MonthActivity
@@ -1002,36 +1006,51 @@ activityFiguresFor snapshot kind period depth =
 activityAgreesWithCashflow :: Property
 activityAgreesWithCashflow =
     property $ do
-        entries <- forAll genLedgerEntries
-        let snapshot = typedSnapshot entries
-            cashflow =
-                computeCashflow
-                    snapshot
-                    snapshot.transactions
-                    Monthly
-                    displayCommodity
-                    Nothing
-                    Nothing
-                    Depth1
-                    Depth1
-        for_ cashflow.timeline $ \point -> do
-            income <- monthlyActivity snapshot IncomeActivity point.period
-            expenses <- monthlyActivity snapshot ExpenseActivity point.period
-            (income, expenses) === (point.positive, point.negative)
+        snapshot <- uncurry pricedSnapshot <$> forAll genPricedLedger
+        for_ (cashflowBy EveryMonth snapshot).timeline $ \point -> do
+            period <- evalEither (parseActivityPeriod january MonthActivity point.period)
+            flowsIn MonthActivity period snapshot === (point.positive, point.negative)
 
-monthlyActivity :: Snapshot -> ActivityKind -> Text -> PropertyT IO Decimal
-monthlyActivity snapshot kind month = do
-    period <- evalEither (parseActivityPeriod january MonthActivity month)
-    let figures =
-            computeActivity
-                snapshot
-                snapshot.transactions
-                displayCommodity
-                kind
-                MonthActivity
-                Depth1
-                period
-    pure $ case figures.buckets of
-        IncomeBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
-        ExpenseBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
-        _ -> 0
+yearlyActivityAgreesWithCashflow :: Property
+yearlyActivityAgreesWithCashflow =
+    property $ do
+        snapshot <- uncurry pricedSnapshot <$> forAll genPricedLedger
+        fiscalStart <- forAll genFiscalStart
+        for_ (cashflowBy (EveryFiscalYear fiscalStart) snapshot).timeline $ \point -> do
+            period <-
+                evalEither $
+                    parseActivityPeriod fiscalStart FiscalYearActivity (monthKey point.startDate)
+            flowsIn FiscalYearActivity period snapshot === (point.positive, point.negative)
+
+cashflowBy :: Cadence -> Snapshot -> CashflowFigures
+cashflowBy cadence snapshot =
+    computeCashflow
+        snapshot
+        snapshot.transactions
+        (lastEntryDay snapshot)
+        cadence
+        displayCommodity
+        Nothing
+        Nothing
+        Depth1
+        Depth1
+
+-- | Income and expenses as the activity report totals them.
+flowsIn :: ActivityRange -> ReportPeriod -> Snapshot -> (Decimal, Decimal)
+flowsIn range period snapshot = (total IncomeActivity, total ExpenseActivity)
+  where
+    total kind =
+        case (figures kind).buckets of
+            IncomeBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
+            ExpenseBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
+            _ -> 0
+    figures kind =
+        computeActivity
+            snapshot
+            snapshot.transactions
+            (lastEntryDay snapshot)
+            displayCommodity
+            kind
+            range
+            Depth1
+            period

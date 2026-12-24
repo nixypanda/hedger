@@ -70,7 +70,7 @@ import Hedger.Domain.Period (
     yearMonthMonth,
     yearMonthStart,
  )
-import Hedger.Domain.Snapshot (Snapshot)
+import Hedger.Domain.Snapshot (Snapshot, postedOn, throughDay)
 import Hedger.Domain.Valuation (conversionMissing, conversionValue)
 
 data ActivityKind
@@ -173,13 +173,14 @@ data ActivityBuckets
 computeActivity ::
     Snapshot ->
     [Hledger.Transaction] ->
+    Day ->
     Text ->
     ActivityKind ->
     ActivityRange ->
     Account.DisplayDepth ->
     ReportPeriod ->
     ActivityFigures
-computeActivity snapshot filtered commodity activityKind activityRange depth activityPeriod =
+computeActivity snapshot filtered asOfDay commodity activityKind activityRange depth period =
     ActivityFigures
         { buckets = typedBuckets activityKind projections
         , missing =
@@ -190,7 +191,10 @@ computeActivity snapshot filtered commodity activityKind activityRange depth act
         }
   where
     within day =
-        day >= reportPeriodStart activityPeriod && day <= reportPeriodEnd activityPeriod
+        day >= reportPeriodStart period && day <= reportPeriodEnd period
+    -- The legs still to come say what the posted ones are part of, so a
+    -- transaction is classified whole and its later events are left out.
+    isCounted transaction = any ((<= asOfDay) . postedOn transaction) transaction.tpostings
     -- A posting can carry its own date, so the transaction's alone does not
     -- decide whether it touches the period.
     touchesPeriod transaction =
@@ -199,11 +203,14 @@ computeActivity snapshot filtered commodity activityKind activityRange depth act
     classified =
         classifyTransactionsFor
             (eventGroup activityKind)
-            snapshot
+            (throughDay asOfDay snapshot)
             commodity
-            (filter touchesPeriod filtered)
+            ( filter
+                (\transaction -> touchesPeriod transaction && isCounted transaction)
+                filtered
+            )
     inPeriod =
-        [ (transaction, filter (within . (.date)) dated)
+        [ (transaction, filter (\event -> within event.date && event.date <= asOfDay) dated)
         | (transaction, dated, _) <- classified
         ]
     bucketed =

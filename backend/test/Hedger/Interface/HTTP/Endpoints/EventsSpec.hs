@@ -23,7 +23,7 @@ import Hedger.Interface.HTTP.Endpoints.Events (
     HeartbeatInterval (..),
     eventsApplicationWithHeartbeat,
  )
-import Hedger.TestHelpers (configuration, loadedStore, withTemporaryJournal)
+import Hedger.TestHelpers (configuration, fixedToday, loadedStore, withTemporaryJournal)
 
 httpEventsSpec :: TestTree
 httpEventsSpec =
@@ -40,7 +40,13 @@ reportsFailedReload :: IO ()
 reportsFailedReload = withTemporaryJournal $ \path -> do
     store <- newSnapshotStore path
     _ <- reloadSnapshot store
-    let environment = Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+    let environment =
+            Env
+                { config = configuration
+                , snapshotStore = store
+                , ledgerId = "default"
+                , today = fixedToday
+                }
         application = eventsApplicationWithHeartbeat testHeartbeat environment
     testWithApplication (pure application) $ \port ->
         withClient port $ \client -> do
@@ -66,7 +72,13 @@ reconnectsAfterDisconnect :: IO ()
 reconnectsAfterDisconnect = withTemporaryJournal $ \path -> do
     store <- newSnapshotStore path
     _ <- reloadSnapshot store
-    let environment = Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+    let environment =
+            Env
+                { config = configuration
+                , snapshotStore = store
+                , ledgerId = "default"
+                , today = fixedToday
+                }
         application = eventsApplicationWithHeartbeat testHeartbeat environment
     testWithApplication (pure application) $ \port -> do
         withClient port $ \client -> receiveContaining "heartbeat" client >> pure ()
@@ -88,7 +100,13 @@ reconnectsAfterDisconnect = withTemporaryJournal $ \path -> do
 withEventsServer :: (Int -> IO a) -> IO a
 withEventsServer action = do
     store <- loadedStore
-    let environment = Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+    let environment =
+            Env
+                { config = configuration
+                , snapshotStore = store
+                , ledgerId = "default"
+                , today = fixedToday
+                }
         application = eventsApplicationWithHeartbeat testHeartbeat environment
     testWithApplication (pure application) action
 

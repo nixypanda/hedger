@@ -11,6 +11,7 @@ import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Types qualified as Hledger
 
+import Hedger.Application.Granularity (Granularity (Monthly))
 import Hedger.Application.PageRequest (
     dateRangeBounds,
     defaultPageLimit,
@@ -19,7 +20,6 @@ import Hedger.Application.PageRequest (
     pageLimitValue,
  )
 import Hedger.Domain.Error (AppError (..))
-import Hedger.Domain.Period (Granularity (Monthly))
 import Hedger.Interface.HTTP.Core.Common (
     CommodityQuantity (..),
     commodityQuantities,

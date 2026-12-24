@@ -9,13 +9,15 @@ module Hedger.Application.Events (
     Resumption (..),
     subscribeToStates,
     awaitNextState,
+    missedState,
 ) where
 
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
+import Data.Time (Day)
 
-import Hedger.Application.AppM (Env (..))
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Application.AppM (Env (..), publishedRevision)
+import Hedger.Domain.Snapshot (asOf)
 import Hedger.Infrastructure.SnapshotStore (
     SnapshotStore,
     SnapshotStoreRead (..),
@@ -28,8 +30,11 @@ import Hedger.Infrastructure.SnapshotStore (
 data RevisionSubscription
     = RevisionSubscription SnapshotStore (IORef Text)
 
-data StateSubscription
-    = StateSubscription SnapshotStore (IORef Int)
+data StateSubscription = StateSubscription
+    { environment :: Env
+    , seenGeneration :: IORef Int
+    , seenState :: IORef EventStateId
+    }
 
 data EventState
     = EventRevision Text
@@ -38,7 +43,7 @@ data EventState
     deriving stock (Eq, Show)
 
 {- | Identifies a published state to a client that may later resume from it.
-Identifiers derive from the journal's content rather than the generation counter
+Identifiers derive from the journal's content and as-of day rather than the generation counter
 because the counter restarts with the server.
 -}
 newtype EventStateId = EventStateId Text
@@ -78,25 +83,51 @@ current state is not announced to it.
 subscribeToStates :: Env -> Maybe EventStateId -> IO (StateSubscription, Resumption)
 subscribeToStates environment lastSeen = do
     (generation, published) <- readGeneration environment.snapshotStore
-    seen <- newIORef generation
-    let state = eventState published
+    today <- environment.today
+    let state = eventState today published
         current = eventStateId state
         resumption
             | maybe True (== current) lastSeen = UpToDate current
             | otherwise = Missed state
-    pure (StateSubscription environment.snapshotStore seen, resumption)
+    seenGeneration <- newIORef generation
+    seenState <- newIORef current
+    pure (StateSubscription{environment, seenGeneration, seenState}, resumption)
 
 awaitNextState :: StateSubscription -> IO EventState
-awaitNextState (StateSubscription store seen) = do
-    lastSeen <- readIORef seen
-    (generation, published) <- awaitStateChange store lastSeen
-    writeIORef seen generation
-    pure (eventState published)
+awaitNextState subscription = do
+    lastSeen <- readIORef subscription.seenGeneration
+    (generation, published) <- awaitStateChange subscription.environment.snapshotStore lastSeen
+    writeIORef subscription.seenGeneration generation
+    state <- currentState subscription published
+    writeIORef subscription.seenState (eventStateId state)
+    pure state
 
-eventState :: SnapshotStoreRead -> EventState
-eventState published =
+{- | The state, if it changed without the store publishing one. A new day does
+that when it makes an entry dated ahead current, and nothing signals it.
+-}
+missedState :: StateSubscription -> IO (Maybe EventState)
+missedState subscription = do
+    (generation, published) <- readGeneration subscription.environment.snapshotStore
+    awaited <- readIORef subscription.seenGeneration
+    announced <- readIORef subscription.seenState
+    state <- currentState subscription published
+    if generation /= awaited || eventStateId state == announced
+        then pure Nothing
+        else do
+            writeIORef subscription.seenState (eventStateId state)
+            pure (Just state)
+
+currentState :: StateSubscription -> SnapshotStoreRead -> IO EventState
+currentState subscription published = do
+    today <- subscription.environment.today
+    pure (eventState today published)
+
+eventState :: Day -> SnapshotStoreRead -> EventState
+eventState today published =
     case published of
-        SnapshotFresh snapshot -> EventRevision snapshot.revision
-        SnapshotStale snapshot _ -> EventStale snapshot.revision
+        SnapshotFresh snapshot -> EventRevision (revisionOf snapshot)
+        SnapshotStale snapshot _ -> EventStale (revisionOf snapshot)
         SnapshotLoadFailed _ -> EventUnavailable
         SnapshotNotLoaded -> EventUnavailable
+  where
+    revisionOf snapshot = publishedRevision (asOf today snapshot) snapshot

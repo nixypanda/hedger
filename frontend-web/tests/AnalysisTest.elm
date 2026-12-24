@@ -271,7 +271,7 @@ yearlyFiscalHolds year fiscalStart periods =
                             Analysis.reportLoaded
                                 (reportToken requestedEffects)
                                 context
-                                (yearlyReportFor year)
+                                (yearlyReportFor year fiscalStart)
                                 requested
                     in
                     case loadedYearly of
@@ -388,7 +388,7 @@ sideConfig kind palette tone =
 
 activity : String -> ActivityResponse
 activity period =
-    { metadata = { revision = Nothing, freshness = Fresh, warnings = [] }
+    { metadata = { revision = Nothing, asOf = Nothing, freshness = Fresh, warnings = [] }
     , displayCommodity = "INR"
     , kind = Analytics.IncomeActivity
     , range = Analytics.MonthActivity
@@ -411,6 +411,7 @@ activityWithFiscal fiscalStart =
 monthlyReportFor : List String -> Analysis.Report
 monthlyReportFor periods =
     { displayCommodity = "INR"
+    , asOf = Nothing
     , timeline = TimelineAvailable (List.map monthPoint periods)
     , positiveBreakdown = breakdown
     , negativeBreakdown = breakdown
@@ -418,10 +419,11 @@ monthlyReportFor periods =
     }
 
 
-yearlyReportFor : Int -> Analysis.Report
-yearlyReportFor year =
+yearlyReportFor : Int -> Int -> Analysis.Report
+yearlyReportFor year fiscalStart =
     { displayCommodity = "INR"
-    , timeline = TimelineAvailable [ pointWith (String.fromInt year) ( year, 1 ) ]
+    , asOf = Nothing
+    , timeline = TimelineAvailable [ pointWith (String.fromInt year) ( year, fiscalStart ) ]
     , positiveBreakdown = breakdown
     , negativeBreakdown = breakdown
     , warnings = []

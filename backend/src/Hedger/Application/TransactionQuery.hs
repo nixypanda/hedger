@@ -11,7 +11,7 @@ import Data.List qualified as List
 import Data.Ord (Down (Down))
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Time (Day, fromGregorian)
+import Data.Time (Day)
 import Text.Read (readMaybe)
 
 import Hledger.Data.Types qualified as Hledger
@@ -36,10 +36,10 @@ data TransactionPage = TransactionPage
     }
     deriving stock (Show)
 
-transactionPage :: Snapshot -> TransactionPageRequest -> Either AppError TransactionPage
-transactionPage snapshot request = do
+-- | Relative dates in the query are relative to the given day.
+transactionPage :: Day -> Snapshot -> TransactionPageRequest -> Either AppError TransactionPage
+transactionPage referenceDate snapshot request = do
     let canonicalQuery = Text.strip (maybe "" id request.query)
-        referenceDate = maybe emptyJournalReferenceDate id snapshot.latestJournalDate
     parsedQuery <- parseHledgerQuery referenceDate canonicalQuery
     offset <-
         maybe
@@ -128,6 +128,3 @@ parserPosition raw = do
     if Text.all isDigit column && not (Text.null column)
         then readMaybe (Text.unpack column)
         else Nothing
-
-emptyJournalReferenceDate :: Day
-emptyJournalReferenceDate = fromGregorian 1970 1 1

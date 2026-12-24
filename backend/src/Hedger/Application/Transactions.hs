@@ -32,11 +32,13 @@ transactionList request = do
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
     let cursorSnapshot = snapshot{revision = snapshotContext.ledgerId <> ":" <> snapshot.revision}
-    page <- either throwError pure (TransactionQuery.transactionPage cursorSnapshot request)
+    page <-
+        either throwError pure $
+            TransactionQuery.transactionPage snapshotContext.asOfDay cursorSnapshot request
     pure
         TransactionList
             { metadata = responseMetadata
             , transactions = page.transactions
             , nextCursor = page.nextCursor
-            , classifier = ledgerClassifier snapshot
+            , classifier = ledgerClassifier snapshotContext
             }

@@ -33,8 +33,10 @@ import Data.Analytics as Analytics
         , TimelinePoint
         )
 import Data.Calendar as Calendar
+import Data.Date exposing (Date)
 import Data.Granularity exposing (Granularity(..))
-import Data.Time as Time exposing (Depth(..), FiscalYearStartMonth(..), Month(..), Period(..))
+import Data.PeriodLabel as PeriodLabel
+import Data.Time as Time exposing (Depth(..), Month(..), Period(..))
 import Data.Transaction as Transaction exposing (Transaction)
 import Element exposing (Element)
 import Html.Attributes as Attr
@@ -73,12 +75,11 @@ type alias ModelData =
     , previousPeriodNudge : Int
     , nextPeriodNudge : Int
     , calendarMonth : Maybe Month
-    , latestActivityMonth : Maybe Month
+    , asOf : Maybe Date
     , timeline : List TimelinePoint
     , positive : SideState
     , negative : SideState
     , mode : Mode
-    , fiscalYearStartMonth : FiscalYearStartMonth
     , nextRequestToken : Int
     , activeReportToken : Maybe Int
     }
@@ -113,6 +114,7 @@ type Timeline
 
 type alias Report =
     { displayCommodity : String
+    , asOf : Maybe Date
     , timeline : Timeline
     , positiveBreakdown : CategoryBreakdown
     , negativeBreakdown : CategoryBreakdown
@@ -165,12 +167,11 @@ init =
         , previousPeriodNudge = 0
         , nextPeriodNudge = 0
         , calendarMonth = Nothing
-        , latestActivityMonth = Nothing
+        , asOf = Nothing
         , timeline = []
         , positive = initialSide
         , negative = initialSide
         , mode = Exploring Nothing
-        , fiscalYearStartMonth = FiscalYearStartMonth 4
         , nextRequestToken = 0
         , activeReportToken = Nothing
         }
@@ -239,12 +240,7 @@ update context msg (Model data) =
                 ( Just selectedPeriod, Just point ) ->
                     let
                         selectedMonth =
-                            calendarMonthForPeriod
-                                data.fiscalYearStartMonth
-                                data.granularity
-                                selectedPeriod
-                                point
-                                |> Just
+                            Just (Time.monthFromDate point.startDate)
 
                         next =
                             selectPeriod selectedPeriod selectedMonth data
@@ -271,14 +267,7 @@ update context msg (Model data) =
                                 Just period ->
                                     selectPeriod
                                         period
-                                        (Just
-                                            (calendarMonthForPeriod
-                                                data.fiscalYearStartMonth
-                                                data.granularity
-                                                period
-                                                point
-                                            )
-                                        )
+                                        (Just (Time.monthFromDate point.startDate))
                                         data
                                         |> withReportAndActivities context
 
@@ -398,20 +387,9 @@ update context msg (Model data) =
 
                                     Err error ->
                                         ActivityFailed error stale
-
-                            fiscalYearStartMonth =
-                                result
-                                    |> Result.toMaybe
-                                    |> Maybe.andThen
-                                        (Time.fiscalYearStartMonthFromInt
-                                            << .fiscalYearStartMonth
-                                        )
-                                    |> Maybe.withDefault data.fiscalYearStartMonth
                         in
                         ( Model
-                            (setSide side
-                                { sideState | activity = remote }
-                                { data | fiscalYearStartMonth = fiscalYearStartMonth }
+                            (setSide side { sideState | activity = remote } data
                                 |> refreshSelection side sideState.activity remote
                             )
                         , []
@@ -507,10 +485,9 @@ reportLoaded token context report (Model data) =
                 syncedPeriod reportedPeriod points data.granularity
 
             pointMonth =
-                Maybe.map2
-                    (calendarMonthForPeriod data.fiscalYearStartMonth data.granularity)
-                    period
-                    (period |> Maybe.andThen (Time.periodToString >> pointFor points))
+                period
+                    |> Maybe.andThen (Time.periodToString >> pointFor points)
+                    |> Maybe.map (.startDate >> Time.monthFromDate)
 
             requestedMonth =
                 if period == data.period then
@@ -522,18 +499,6 @@ reportLoaded token context report (Model data) =
             calendarMonth =
                 requestedMonth |> orElse pointMonth
 
-            latestActivityMonth =
-                if data.granularity == Monthly then
-                    case List.reverse points |> List.head of
-                        Just point ->
-                            Just (Time.monthFromDate point.startDate)
-
-                        Nothing ->
-                            data.latestActivityMonth
-
-                else
-                    data.latestActivityMonth
-
             next =
                 { data
                     | timeline = points
@@ -541,7 +506,7 @@ reportLoaded token context report (Model data) =
                     , previousPeriodNudge = 0
                     , nextPeriodNudge = 0
                     , calendarMonth = calendarMonth
-                    , latestActivityMonth = latestActivityMonth
+                    , asOf = report.asOf
                     , activeReportToken = Nothing
                 }
         in
@@ -690,14 +655,7 @@ activityRequest context side data =
             (\month ->
                 { kind = (sideConfigFor side context.config).activityKind
                 , range = activityRange data.granularity
-                , period =
-                    if activityRange data.granularity == MonthActivity then
-                        Time.monthToString month
-
-                    else
-                        Calendar.fiscalPeriodForMonth
-                            (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
-                            (Time.monthToString month)
+                , period = Time.monthToString month
                 , query = context.query
                 , displayCommodity = Nothing
                 , depth = Time.depthValue data.depth
@@ -980,12 +938,7 @@ selectedPeriodLabel data =
 
         Yearly ->
             data.calendarMonth
-                |> Maybe.map
-                    (Time.monthToString
-                        >> Calendar.fiscalPeriodForMonth
-                            (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
-                        >> Calendar.fiscalPeriodLabel
-                    )
+                |> Maybe.map (PeriodLabel.yearTitle data.asOf)
                 |> Maybe.withDefault (missingPeriodLabel data)
 
 
@@ -1025,6 +978,7 @@ timelineView theme chartWidth config report data =
                 [ Typography.cardTitle theme config.timelineTitle
                 , Timeline.positiveNegativeTimelineChart theme
                     { commodity = report.displayCommodity
+                    , asOf = report.asOf
                     , points = points
                     , selected = Maybe.map Time.periodToString data.period
                     , onSelect = TimelineSelected
@@ -1274,37 +1228,21 @@ legendCapacity viewport =
         4
 
 
+{-| How many months of the selected year have begun, so that its skeleton has as
+many rings as the year will.
+-}
 yearLoadingMonths : ModelData -> Int
 yearLoadingMonths data =
-    case latestYearActivityMonth data of
-        Just (Month latest) ->
+    case ( data.calendarMonth, data.asOf ) of
+        ( Just (Month start), Just asOf ) ->
             let
-                startMonth =
-                    Time.fiscalYearStartMonthValue data.fiscalYearStartMonth
-
-                monthsSinceStart =
-                    if latest.month >= startMonth then
-                        latest.month - startMonth + 1
-
-                    else
-                        latest.month + 13 - startMonth
+                (Month latest) =
+                    Time.monthFromDate asOf
             in
-            clamp 1 12 monthsSinceStart
+            clamp 1 12 ((latest.year - start.year) * 12 + latest.month - start.month + 1)
 
-        Nothing ->
+        _ ->
             12
-
-
-latestYearActivityMonth : ModelData -> Maybe Month
-latestYearActivityMonth data =
-    case data.latestActivityMonth of
-        Just month ->
-            Just month
-
-        Nothing ->
-            List.reverse data.timeline
-                |> List.head
-                |> Maybe.map (.startDate >> Time.monthFromDate)
 
 
 activityView :
@@ -1366,13 +1304,8 @@ activityViewFor theme columns maxLegendItems granularity config side commodity d
         month =
             Time.monthToString calendarMonth
 
-        fiscalYear =
-            Calendar.fiscalPeriodForMonth
-                (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
-                month
-
         showsFiscalYear response =
-            response.range == YearActivity && response.period == fiscalYear
+            response.range == YearActivity && response.period == month
 
         loadingAnotherYear =
             activityLoading sideState.activity
@@ -1724,24 +1657,6 @@ timelinePointAtOffset granularity offset currentPeriod points =
                         |> List.drop targetIndex
                         |> List.head
             )
-
-
-calendarMonthForPeriod :
-    FiscalYearStartMonth
-    -> Granularity
-    -> Period
-    -> TimelinePoint
-    -> Month
-calendarMonthForPeriod fiscalYearStartMonth granularity period point =
-    case ( granularity, period ) of
-        ( Yearly, YearPeriod year ) ->
-            Month
-                { year = year
-                , month = Time.fiscalYearStartMonthValue fiscalYearStartMonth
-                }
-
-        _ ->
-            Time.monthFromDate point.startDate
 
 
 pointFor : List TimelinePoint -> String -> Maybe TimelinePoint

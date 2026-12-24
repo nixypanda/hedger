@@ -22,7 +22,7 @@ import Hedger.Application.PageRequest (maximumPageLimit)
 import Hedger.Application.TransactionQuery (TransactionPageRequest (..))
 import Hedger.Application.Transactions (TransactionList (..), transactionList)
 import Hedger.Domain.Account (DisplayDepth (..))
-import Hedger.TestHelpers (configuration, loadedStore)
+import Hedger.TestHelpers (configuration, fixedToday, loadedStore)
 
 analyticsSpec :: TestTree
 analyticsSpec =
@@ -35,7 +35,7 @@ analyticsSpec =
             ]
   where
     environmentFor store =
-        Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+        Env{config = configuration, snapshotStore = store, ledgerId = "default", today = fixedToday}
 
 queriesAgreeAcrossScreens :: IO Env -> Property
 queriesAgreeAcrossScreens getEnvironment =

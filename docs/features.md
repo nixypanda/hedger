@@ -119,6 +119,16 @@ Every screen distinguishes the same states:
 The frontend keeps stale content visible during a refresh instead of replacing
 it with a loading spinner.
 
+## Dates and years
+
+Figures describe the ledger up to today: the latest posting or market price that is
+not in the future. Entries dated later count in no figure and no chart. They are
+listed among the transactions and in the account register, where they are marked
+"Upcoming" and their balance is what the account will hold once they are posted.
+
+Yearly figures cover the ledger's fiscal year on every screen. A year is called
+`2024-25`, or `2024` when it starts in January, and "to date" while it is not over.
+
 ## Account types
 
 Hedger uses hledger's account types and guesses nothing else from names. hledger

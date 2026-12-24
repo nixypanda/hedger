@@ -39,6 +39,7 @@ import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AppM (AppM, Env, runAppM)
 import Hedger.Application.Common (SnapshotFreshness (..), SnapshotMetadata (..))
+import Hedger.Application.Granularity (Granularity (..))
 import Hedger.Application.PageRequest (
     PageLimit,
     defaultPageLimit,
@@ -49,7 +50,6 @@ import Hedger.Application.PageRequest (
 import Hedger.Domain.Account qualified as Account
 import Hedger.Domain.Error (AppError (..))
 import Hedger.Domain.InvestmentPerformance qualified as Performance
-import Hedger.Domain.Period (Granularity (..))
 import Hedger.Interface.HTTP.Core.Errors (appErrorStatus, toEnvelope)
 
 runAction :: Env -> Maybe Text -> AppM value -> Handler value
@@ -95,6 +95,8 @@ parseCanonicalAccountPath raw =
 data ResponseMetadata = ResponseMetadata
     { ledgerId :: Text
     , revision :: Text
+    , asOf :: Day
+    -- ^ The figures describe this day; later entries are only listed.
     , freshness :: Text
     , warnings :: [Text]
     }
@@ -175,6 +177,7 @@ toResponseMetadata value =
     ResponseMetadata
         { ledgerId = value.ledgerId
         , revision = value.revision
+        , asOf = value.asOfDay
         , freshness = case value.freshness of
             Fresh -> "fresh"
             Stale _ -> "stale"

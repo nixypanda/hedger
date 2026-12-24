@@ -45,6 +45,7 @@ library
     Hedger.Application.Common
     Hedger.Application.Events
     Hedger.Application.Internal.Cursor
+    Hedger.Application.Granularity
     Hedger.Application.Investments
     Hedger.Application.System
     Hedger.Application.TransactionQuery

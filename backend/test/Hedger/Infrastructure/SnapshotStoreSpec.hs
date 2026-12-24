@@ -26,7 +26,7 @@ import Hedger.Infrastructure.SnapshotStore (
     readSnapshotStore,
     reloadSnapshot,
  )
-import Hedger.TestHelpers (loadedStore, withTemporaryDirectory, withTemporaryJournal)
+import Hedger.TestHelpers (lastEntryDay, loadedStore, withTemporaryDirectory, withTemporaryJournal)
 import Hledger.Data.Account qualified as HledgerAccount
 import Hledger.Data.Types qualified as Hledger
 
@@ -99,7 +99,7 @@ parsesSharedJournal = do
         Right snapshot -> do
             assertEqual "" 13 (length snapshot.transactions)
             assertEqual "" 27 (sum (length . Hledger.tpostings <$> snapshot.transactions))
-            assertEqual "" (Just (fromGregorian 2024 4 2)) snapshot.latestJournalDate
+            assertEqual "" (fromGregorian 2024 4 2) (lastEntryDay snapshot)
             assertBool "revision should start with md5:" (Text.isPrefixOf "md5:" snapshot.revision)
             assertEqual
                 "account tree should contain hledger's root and posting-derived accounts"

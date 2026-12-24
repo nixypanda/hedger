@@ -6,6 +6,8 @@ module Hedger.TestHelpers (
     getJson,
     postJson,
     sumQuantities,
+    lastEntryDay,
+    fixedToday,
 ) where
 
 import Control.Exception (bracket)
@@ -17,6 +19,7 @@ import Data.Either (isRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Time (Day, fromGregorian)
 import Network.HTTP.Types (hContentType, methodGet, methodPost)
 import Network.Wai qualified as Wai
 import Network.Wai.Test (
@@ -44,6 +47,7 @@ import Hedger.Domain.Investment (
  )
 import Hedger.Domain.NetWorth (BreakdownItem (..))
 import Hedger.Domain.Period (mkMonthOfYear)
+import Hedger.Domain.Snapshot (Snapshot, asOf)
 import Hedger.Infrastructure.SnapshotStore (SnapshotStore, newSnapshotStore, reloadSnapshot)
 
 configuration :: Config
@@ -136,3 +140,10 @@ change the total.
 -}
 sumQuantities :: [BreakdownItem] -> Decimal
 sumQuantities = sum . fmap (.quantity)
+
+-- | The as-of day once every entry of the ledger lies in the past.
+lastEntryDay :: Snapshot -> Day
+lastEntryDay = asOf (fromGregorian 9999 12 31)
+
+fixedToday :: IO Day
+fixedToday = pure (fromGregorian 2026 12 24)

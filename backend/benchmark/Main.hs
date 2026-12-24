@@ -21,12 +21,18 @@ import Hedger.Application.AccountRegisterQuery (
     RegisterPageRequest (..),
     registerPage,
  )
-import Hedger.Application.AppM (Env (..), runAppM)
+import Hedger.Application.AppM (
+    Env (..),
+    SnapshotContext (..),
+    SnapshotFreshness (Fresh),
+    runAppM,
+ )
 import Hedger.Application.Common (
     LedgerClassifier,
     SnapshotMetadata (..),
     ledgerClassifier,
  )
+import Hedger.Application.Granularity (Granularity (Monthly))
 import Hedger.Application.Investments qualified as Investments
 import Hedger.Application.PageRequest (allDates, defaultPageLimit)
 import Hedger.Application.TransactionQuery (
@@ -80,13 +86,14 @@ import Hedger.Domain.NetWorth (
     computeNetWorth,
  )
 import Hedger.Domain.Period (
-    Granularity (..),
+    Cadence (..),
     MonthOfYear,
+    epoch,
     fiscalYearPeriod,
     mkMonthOfYear,
     monthPeriod,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), asOf, throughDay)
 import Hedger.Domain.Valuation (Conversion, conversionMissing, conversionValue)
 import Hedger.Domain.Xirr qualified as Xirr
 import Hedger.Infrastructure.SnapshotStore (loadSnapshot, newSnapshotStore, reloadSnapshot)
@@ -132,7 +139,7 @@ fixtureBenchmarks :: (String, Text.Text) -> Benchmark
 fixtureBenchmarks (name, path) =
     env (loadFixtureInput path) $ \input ->
         let snapshot = input.snapshot
-            classify = ledgerClassifier snapshot
+            classify = classifierFor snapshot
             context = prepareContext snapshot
          in bgroup
                 name
@@ -205,6 +212,7 @@ fixtureBenchmarks (name, path) =
                                 . computeActivity
                                     snapshot
                                     snapshot.transactions
+                                    input.latest
                                     "INR"
                                     AssetActivity
                                     MonthActivity
@@ -217,6 +225,7 @@ fixtureBenchmarks (name, path) =
                                 . computeActivity
                                     snapshot
                                     snapshot.transactions
+                                    input.latest
                                     "INR"
                                     LiabilityActivity
                                     FiscalYearActivity
@@ -287,7 +296,7 @@ forceSnapshot :: Snapshot -> Int
 forceSnapshot snapshot =
     forcePostingContents snapshot.transactions
         + forceAccountTree snapshot.accountTree
-        + maybe 0 (const 1) snapshot.latestJournalDate
+        + fromEnum (lastEntryDay snapshot > epoch)
 
 forcePostingContents :: [Hledger.Transaction] -> Int
 forcePostingContents txns =
@@ -316,14 +325,24 @@ loadFixtureInput path = do
         case loaded of
             Left loadError -> fail (show loadError)
             Right loadedSnapshot -> do
-                _ <- evaluate (forceSnapshot loadedSnapshot)
-                pure loadedSnapshot
+                -- Some fixtures have market prices for decades after their last
+                -- transaction, which no real ledger's reports would reach.
+                let posted = throughDay (lastTransactionDay loadedSnapshot) loadedSnapshot
+                _ <- evaluate (forceSnapshot posted)
+                pure posted
     let configuration = benchmarkConfig path
-        environment = Env{config = configuration, snapshotStore = store}
-        latest = fromMaybe (error "benchmark fixture has no date") snapshot.latestJournalDate
+        latest = lastEntryDay snapshot
+        environment =
+            Env
+                { config = configuration
+                , snapshotStore = store
+                , ledgerId = "benchmark"
+                , today = pure latest
+                }
         transactions =
             Performance.investmentDataTransactions snapshot benchmarkAssetClassMappings Nothing
-        monthEnds = (\(_, _, end) -> end) <$> Performance.reportPeriods Monthly transactions latest
+        monthEnds =
+            (\(_, _, end) -> end) <$> Performance.reportPeriods EveryMonth transactions latest
         current = investmentSummary snapshot latest
         context = prepareContext snapshot
         terminal = Xirr.cashFlow latest (fromMaybe 0 (Performance.summaryMarketValue current))
@@ -362,6 +381,25 @@ benchmarkConfig path =
 january :: MonthOfYear
 january = maybe (error "invalid fiscal month") id (mkMonthOfYear 1)
 
+classifierFor :: Snapshot -> LedgerClassifier
+classifierFor snapshot =
+    ledgerClassifier
+        SnapshotContext
+            { snapshot
+            , asOfDay = lastEntryDay snapshot
+            , freshness = Fresh
+            , ledgerId = "benchmark"
+            }
+
+reportOver :: Snapshot -> (Snapshot -> [Hledger.Transaction] -> Day -> report) -> report
+reportOver snapshot report = report snapshot snapshot.transactions (lastEntryDay snapshot)
+
+lastTransactionDay :: Snapshot -> Day
+lastTransactionDay = foldl' max epoch . fmap (.tdate) . (.transactions)
+
+lastEntryDay :: Snapshot -> Day
+lastEntryDay = asOf (fromGregorian 9999 12 31)
+
 loadAndForce :: Text.Text -> IO Int
 loadAndForce path = do
     result <- loadSnapshot path
@@ -373,6 +411,7 @@ loadAndForce path = do
 queryWeight :: Snapshot -> Text.Text -> Int
 queryWeight snapshot query =
     case transactionPage
+        (lastEntryDay snapshot)
         snapshot
         TransactionPageRequest
             { query = Just query
@@ -382,7 +421,7 @@ queryWeight snapshot query =
         Left _ -> 0
         Right page ->
             projectionWeight
-                (toTransactions (ledgerClassifier snapshot) page.transactions)
+                (toTransactions (classifierFor snapshot) page.transactions)
 
 -- * Investments
 investmentSummary :: Snapshot -> Day -> Performance.InvestmentSummary
@@ -400,10 +439,11 @@ investmentSummaries snapshot days =
     let context =
             Performance.prepareInvestmentPerformance
                 snapshot
+                (lastEntryDay snapshot)
                 benchmarkAssetClassMappings
                 benchmarkMappings
                 "INR"
-     in Performance.summariesAtPrepared context Nothing Monthly days
+     in Performance.summariesAtPrepared context Nothing EveryMonth days
 
 investmentDrillDown :: Snapshot -> Day -> [Performance.InvestmentSummary]
 investmentDrillDown snapshot day =
@@ -438,6 +478,7 @@ prepareContext :: Snapshot -> Performance.InvestmentPerformanceContext
 prepareContext snapshot =
     Performance.prepareInvestmentPerformance
         snapshot
+        (lastEntryDay snapshot)
         benchmarkAssetClassMappings
         benchmarkMappings
         "INR"
@@ -531,7 +572,7 @@ timelineHoldingsMarket context =
         context.snapshot.journal
         context.assetClasses
         Nothing
-        Monthly
+        EveryMonth
 
 timelineHoldingsCost :: Performance.InvestmentPerformanceContext -> [Day] -> [Hledger.MixedAmount]
 timelineHoldingsCost context =
@@ -539,7 +580,7 @@ timelineHoldingsCost context =
         context.historicalCostJournal
         context.assetClasses
         Nothing
-        Monthly
+        EveryMonth
 
 summaryWeight :: Performance.InvestmentSummary -> Int
 summaryWeight summary =
@@ -677,7 +718,8 @@ netWorthWeight snapshot =
             computeNetWorth
                 snapshot
                 snapshot.transactions
-                Monthly
+                (lastEntryDay snapshot)
+                EveryMonth
                 "INR"
                 Nothing
                 Nothing
@@ -702,7 +744,8 @@ cashflowWeight snapshot =
             computeCashflow
                 snapshot
                 snapshot.transactions
-                Monthly
+                (lastEntryDay snapshot)
+                EveryMonth
                 "INR"
                 Nothing
                 Nothing
@@ -824,44 +867,44 @@ performanceWeight point =
 incomeExpensePeriodicWeight :: Snapshot -> Int
 incomeExpensePeriodicWeight snapshot =
     periodicReportWeight
-        (Cashflow.incomeExpensePeriodicReport snapshot snapshot.transactions Monthly "INR")
+        (reportOver snapshot Cashflow.incomeExpensePeriodicReport EveryMonth "INR")
 
 incomeGainPeriodicWeight :: Snapshot -> Int
 incomeGainPeriodicWeight snapshot =
     periodicReportWeight
-        (Cashflow.incomeGainPeriodicReport snapshot snapshot.transactions Monthly "INR" Depth2)
+        (reportOver snapshot Cashflow.incomeGainPeriodicReport EveryMonth "INR" Depth2)
 
 expensePeriodicWeight :: Snapshot -> Int
 expensePeriodicWeight snapshot =
     periodicReportWeight
-        (Cashflow.expensePeriodicReport snapshot snapshot.transactions Monthly "INR" Depth2)
+        (reportOver snapshot Cashflow.expensePeriodicReport EveryMonth "INR" Depth2)
 
 assetCashPeriodicWeight :: Snapshot -> Int
 assetCashPeriodicWeight snapshot =
     periodicReportWeight
-        (NetWorth.assetCashPeriodicReport snapshot snapshot.transactions Monthly "INR" Depth2)
+        (reportOver snapshot NetWorth.assetCashPeriodicReport EveryMonth "INR" Depth2)
 
 liabilityPeriodicWeight :: Snapshot -> Int
 liabilityPeriodicWeight snapshot =
     periodicReportWeight
-        (NetWorth.liabilityPeriodicReport snapshot snapshot.transactions Monthly "INR" Depth2)
+        (reportOver snapshot NetWorth.liabilityPeriodicReport EveryMonth "INR" Depth2)
 
 assetLiabilityPeriodicWeight :: Snapshot -> Int
 assetLiabilityPeriodicWeight snapshot =
     periodicReportWeight
-        (NetWorth.assetLiabilityPeriodicReport snapshot snapshot.transactions Monthly "INR")
+        (reportOver snapshot NetWorth.assetLiabilityPeriodicReport EveryMonth "INR")
 
 gainPeriodicWeight :: Snapshot -> Int
 gainPeriodicWeight snapshot =
-    periodicReportWeight (NetWorth.gainPeriodicReport snapshot snapshot.transactions Monthly "INR")
+    periodicReportWeight (reportOver snapshot NetWorth.gainPeriodicReport EveryMonth "INR")
 
 currentAssetCashWeight :: Snapshot -> Int
 currentAssetCashWeight snapshot =
-    conversionWeight (NetWorth.currentAssetCashBalance snapshot snapshot.transactions "INR")
+    conversionWeight (reportOver snapshot NetWorth.currentAssetCashBalance "INR")
 
 currentLiabilityWeight :: Snapshot -> Int
 currentLiabilityWeight snapshot =
-    conversionWeight (NetWorth.currentLiabilityBalance snapshot snapshot.transactions "INR")
+    conversionWeight (reportOver snapshot NetWorth.currentLiabilityBalance "INR")
 
 periodicReportWeight :: HledgerMultiBalance.MultiBalanceReport -> Int
 periodicReportWeight report =
@@ -882,8 +925,7 @@ conversionWeight conversion =
 accountTreeWeight :: Snapshot -> Int
 accountTreeWeight snapshot = sum (nodeWeight context <$> snapshot.accountTree.asubs)
   where
-    valuationDate = fromMaybe (fromGregorian 1970 1 1) snapshot.latestJournalDate
-    context = Account.mkValuationContext snapshot.journal "INR" valuationDate
+    context = Account.mkValuationContext snapshot.journal "INR" (lastEntryDay snapshot)
 
 nodeWeight :: Account.ValuationContext -> Hledger.Account Hledger.BalanceData -> Int
 nodeWeight context account =
@@ -942,6 +984,7 @@ responseFor classify transactions =
             ResponseMetadata
                 { ledgerId = "benchmark"
                 , revision = "benchmark"
+                , asOf = epoch
                 , freshness = "fresh"
                 , warnings = []
                 }

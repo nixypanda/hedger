@@ -6,7 +6,6 @@ import Control.Monad.IO.Class (liftIO)
 import Data.Decimal (Decimal)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (fromMaybe)
 import Data.Text qualified as Text
 import Data.Time (Day, fromGregorian)
 import Hedgehog (Gen, Property, PropertyT, assert, failure, footnote, forAll, property, (===))
@@ -69,11 +68,12 @@ import Hedger.Domain.InvestmentPerformance (
     summaryWarnings,
     summaryXirr,
  )
-import Hedger.Domain.Period (Granularity (Monthly, Yearly))
+import Hedger.Domain.Period (Cadence (..))
 import Hedger.Domain.Snapshot (Snapshot (..))
 import Hedger.Domain.Xirr (CashFlow, cashFlowAmount, cashFlowDate)
-import Hedger.Generators (displayCommodity, genSnapshot)
+import Hedger.Generators (displayCommodity, genCadence, genSnapshot)
 import Hedger.Infrastructure.SnapshotStore (loadSnapshot)
+import Hedger.TestHelpers (lastEntryDay)
 
 investmentsSpec :: TestTree
 investmentsSpec =
@@ -433,7 +433,7 @@ contiguousMonthlyPeriods =
         ["2025-01", "2025-02", "2025-03", "2025-04"]
         ( (\(key, _, _) -> key)
             <$> reportPeriods
-                Monthly
+                EveryMonth
                 [transactionOn 2025 1 15, transactionOn 2025 4 2]
                 (fromGregorian 2025 4 20)
         )
@@ -727,8 +727,8 @@ investmentSummaryDecomposition =
     property $ do
         (path, assetClasses, mappings, scope) <- forAll genSummaryScenario
         snapshot <- loadScenarioSnapshot path
-        let day = fromMaybe (error "fixture has no journal date") snapshot.latestJournalDate
-            context = prepareInvestmentPerformance snapshot assetClasses mappings "INR"
+        let day = lastEntryDay snapshot
+            context = prepareInvestmentPerformance snapshot day assetClasses mappings "INR"
             result = summaryAtPrepared context scope day
             effectiveRetained =
                 case scopeScansAt context scope [day] of
@@ -757,16 +757,18 @@ assetClassLabelsDoNotAffectSummary =
     property $ do
         snapshot <- forAll genInvestmentSnapshot
         scope <- forAll (Gen.element [Nothing, Just "assets:investments", Just "assets:property"])
-        let day = latestGeneratedDate snapshot
+        let day = lastEntryDay snapshot
             labelled =
                 prepareInvestmentPerformance
                     snapshot
+                    (lastEntryDay snapshot)
                     generatedAssetClasses
                     generatedMappings
                     displayCommodity
             relabelled =
                 prepareInvestmentPerformance
                     snapshot
+                    (lastEntryDay snapshot)
                     generatedAssetClassesRelabelled
                     generatedMappings
                     displayCommodity
@@ -905,44 +907,44 @@ generatedHoldingsSeriesMatches :: Property
 generatedHoldingsSeriesMatches =
     property $ do
         snapshot <- forAll genInvestmentSnapshot
-        granularity <- forAll (Gen.element [Monthly, Yearly])
+        cadence <- forAll genCadence
         scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope granularity
+        let days = generatedDays snapshot generatedAssetClasses scope cadence
             journal = snapshot.journal
             bulk =
                 holdingsSeriesAtWithJournal
                     journal
                     generatedAssetClasses
                     scope
-                    granularity
+                    cadence
                     days
             perDay = fmap (holdingsAtWithJournal journal generatedAssetClasses scope) days
-        footnoteGeneratedScenario snapshot scope granularity days
+        footnoteGeneratedScenario snapshot scope cadence days
         bulk === perDay
 
 generatedSummariesMatch :: Property
 generatedSummariesMatch =
     property $ do
         snapshot <- forAll genInvestmentSnapshot
-        granularity <- forAll (Gen.element [Monthly, Yearly])
+        cadence <- forAll genCadence
         scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope granularity
+        let days = generatedDays snapshot generatedAssetClasses scope cadence
             context = generatedContext snapshot
-            bulk = summariesAtPrepared context scope granularity days
+            bulk = summariesAtPrepared context scope cadence days
             perDay = fmap (summaryAtPrepared context scope) days
-        footnoteGeneratedScenario snapshot scope granularity days
+        footnoteGeneratedScenario snapshot scope cadence days
         liftIO (assertDaySummariesMatch days perDay bulk)
 
 generatedScopeScansMatch :: Property
 generatedScopeScansMatch =
     property $ do
         snapshot <- forAll genInvestmentSnapshot
-        granularity <- forAll (Gen.element [Monthly, Yearly])
+        cadence <- forAll genCadence
         scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope granularity
+        let days = generatedDays snapshot generatedAssetClasses scope cadence
             context = generatedContext snapshot
             scans = scopeScansAt context scope days
-        footnoteGeneratedScenario snapshot scope granularity days
+        footnoteGeneratedScenario snapshot scope cadence days
         length scans === length days
         liftIO $
             sequence_
@@ -954,7 +956,7 @@ generatedScopesSummariesMatch :: Property
 generatedScopesSummariesMatch =
     property $ do
         snapshot <- forAll genInvestmentSnapshot
-        let latest = latestGeneratedDate snapshot
+        let latest = lastEntryDay snapshot
             context = generatedContext snapshot
             scopes = [Nothing, Just "assets:investments", Just "assets:property", Nothing]
             bulk = summariesAtScopesPrepared context latest scopes
@@ -972,36 +974,31 @@ generatedContext :: Snapshot -> InvestmentPerformanceContext
 generatedContext snapshot =
     prepareInvestmentPerformance
         snapshot
+        (lastEntryDay snapshot)
         generatedAssetClasses
         generatedMappings
         displayCommodity
 
 generatedDays ::
-    Snapshot -> AssetClassMappings -> Maybe Text.Text -> Granularity -> [Day]
-generatedDays snapshot assetClasses scope granularity =
-    List.nub [end | (_, _, end) <- reportPeriods granularity transactions latest]
+    Snapshot -> AssetClassMappings -> Maybe Text.Text -> Cadence -> [Day]
+generatedDays snapshot assetClasses scope cadence =
+    List.nub [end | (_, _, end) <- reportPeriods cadence transactions latest]
   where
-    latest = latestGeneratedDate snapshot
+    latest = lastEntryDay snapshot
     transactions = investmentDataTransactions snapshot assetClasses scope
 
-latestGeneratedDate :: Snapshot -> Day
-latestGeneratedDate snapshot =
-    fromMaybe
-        (error "generated snapshot has no journal date")
-        snapshot.latestJournalDate
-
 footnoteGeneratedScenario ::
-    Snapshot -> Maybe Text.Text -> Granularity -> [Day] -> PropertyT IO ()
-footnoteGeneratedScenario snapshot scope granularity days =
+    Snapshot -> Maybe Text.Text -> Cadence -> [Day] -> PropertyT IO ()
+footnoteGeneratedScenario snapshot scope cadence days =
     footnote
         ( "generated ledger with "
             <> show (length snapshot.transactions)
             <> " transactions, latest "
-            <> show snapshot.latestJournalDate
+            <> show (lastEntryDay snapshot)
             <> ", scope "
             <> show scope
             <> ", "
-            <> show granularity
+            <> show cadence
             <> ", "
             <> show (length days)
             <> " days"

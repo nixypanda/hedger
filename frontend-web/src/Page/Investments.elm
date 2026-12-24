@@ -16,10 +16,12 @@ import Api.Client as Api
 import Api.Error as ApiError exposing (ApiError)
 import Api.Investments as Investments
 import Data.Completeness exposing (Completeness(..))
+import Data.Date exposing (Date)
 import Data.Decimal as Decimal exposing (Decimal)
 import Data.Formatting as Formatting
 import Data.Freshness as DataFreshness
 import Data.Granularity exposing (Granularity(..))
+import Data.PeriodLabel as PeriodLabel
 import Element exposing (Element)
 import Element.Background as Background
 import Element.Border as Border
@@ -880,6 +882,7 @@ investmentMasterDetail layout theme commodity chartWidth selectedMode selected r
             investmentHistoryCard
                 theme
                 commodity
+                response.metadata.asOf
                 chartWidth
                 selectedMode
                 selected
@@ -905,13 +908,14 @@ investmentMasterDetail layout theme commodity chartWidth selectedMode selected r
 investmentHistoryCard :
     Theme
     -> String
+    -> Maybe Date
     -> Int
     -> ChartMode
     -> Maybe String
     -> Investments.Summary
     -> List Investments.TimelinePoint
     -> Element Msg
-investmentHistoryCard theme commodity chartWidth selectedMode selected summary timeline =
+investmentHistoryCard theme commodity asOf chartWidth selectedMode selected summary timeline =
     Surface.card theme
         [ Element.row [ Element.width Element.fill ]
             [ Element.column [ Element.spacing Tokens.space2 ]
@@ -920,8 +924,8 @@ investmentHistoryCard theme commodity chartWidth selectedMode selected summary t
                 ]
             , Element.el [ Element.alignRight ] (chartModeControl theme selectedMode)
             ]
-        , investmentPerformanceChart theme commodity chartWidth selectedMode selected timeline
-        , selectedInvestmentPeriod theme commodity selected timeline
+        , investmentPerformanceChart theme commodity asOf chartWidth selectedMode selected timeline
+        , selectedInvestmentPeriod theme commodity asOf selected timeline
         , investmentChartLegend theme selectedMode timeline
         ]
 
@@ -942,28 +946,30 @@ chartModeControl theme selectedMode =
 investmentPerformanceChart :
     Theme
     -> String
+    -> Maybe Date
     -> Int
     -> ChartMode
     -> Maybe String
     -> List Investments.TimelinePoint
     -> Element Msg
-investmentPerformanceChart theme commodity availableWidth selectedMode selected points =
+investmentPerformanceChart theme commodity asOf availableWidth selectedMode selected points =
     case selectedMode of
         ValueChart ->
-            investmentValueChart theme commodity availableWidth selected points
+            investmentValueChart theme commodity asOf availableWidth selected points
 
         ReturnsChart ->
-            investmentReturnsChart theme availableWidth selected points
+            investmentReturnsChart theme asOf availableWidth selected points
 
 
 investmentValueChart :
     Theme
     -> String
+    -> Maybe Date
     -> Int
     -> Maybe String
     -> List Investments.TimelinePoint
     -> Element Msg
-investmentValueChart theme commodity availableWidth selected points =
+investmentValueChart theme commodity asOf availableWidth selected points =
     let
         hasValues =
             List.any
@@ -989,14 +995,14 @@ investmentValueChart theme commodity availableWidth selected points =
             , xLabel =
                 \point ->
                     if List.member point.period visiblePeriods then
-                        Just (Formatting.shortPeriodWithYear point.period)
+                        Just (PeriodLabel.tickWithYear point)
 
                     else
                         Nothing
             , describe =
                 \point ->
                     "Select "
-                        ++ point.period
+                        ++ PeriodLabel.title asOf point
                         ++ ": portfolio value "
                         ++ Formatting.formatMaybeDecimalDisplay commodity point.summary.marketValue
                         ++ ", invested capital "
@@ -1034,11 +1040,12 @@ investmentValueChart theme commodity availableWidth selected points =
 
 investmentReturnsChart :
     Theme
+    -> Maybe Date
     -> Int
     -> Maybe String
     -> List Investments.TimelinePoint
     -> Element Msg
-investmentReturnsChart theme availableWidth selected points =
+investmentReturnsChart theme asOf availableWidth selected points =
     let
         hasReturns =
             List.any (.summary >> .xirr >> (/=) Nothing) points
@@ -1057,14 +1064,14 @@ investmentReturnsChart theme availableWidth selected points =
             , xLabel =
                 \point ->
                     if List.member point.period visiblePeriods then
-                        Just (Formatting.shortPeriodWithYear point.period)
+                        Just (PeriodLabel.tickWithYear point)
 
                     else
                         Nothing
             , describe =
                 \point ->
                     "Select "
-                        ++ point.period
+                        ++ PeriodLabel.title asOf point
                         ++ ": XIRR "
                         ++ investmentRate point.summary.xirr
             , selected = selected
@@ -1362,10 +1369,11 @@ investmentCompletenessBadge theme completeness =
 selectedInvestmentPeriod :
     Theme
     -> String
+    -> Maybe Date
     -> Maybe String
     -> List Investments.TimelinePoint
     -> Element msg
-selectedInvestmentPeriod theme commodity selected points =
+selectedInvestmentPeriod theme commodity asOf selected points =
     let
         selectedPoint =
             selected
@@ -1387,7 +1395,7 @@ selectedInvestmentPeriod theme commodity selected points =
                 [ Element.row [ Element.width Element.fill ]
                     [ Element.el
                         (Typography.body ++ [ Typography.fontWeight Typography.SemiBold ])
-                        (Element.text (investmentPeriodLabel point.period))
+                        (Element.text ("Selected " ++ PeriodLabel.title asOf point))
                     , Element.el [ Element.alignRight ]
                         (investmentCompletenessBadge theme point.summary.completeness)
                     ]
@@ -1485,11 +1493,6 @@ investmentRate =
 investmentAxisRate : Float -> String
 investmentAxisRate value =
     Number.roundedString value 1 ++ "%"
-
-
-investmentPeriodLabel : String -> String
-investmentPeriodLabel period =
-    "Selected " ++ period
 
 
 investmentDecimalFloat : Maybe Decimal -> Maybe Float
