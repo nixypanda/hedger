@@ -151,8 +151,14 @@ and issue [#17](https://github.com/nixypanda/hedger/issues/17).
 - A successful reload emits a `revision` event. A failed reload emits a `state`
   event; a heartbeat comment keeps idle connections alive through proxies.
 - `main.js` opens the `EventSource` and forwards events to the `journalChanged`
-  Elm port. `Main` then refreshes the current page. `EventSource` reconnects on
-  its own, so no retry logic is needed in the app.
+  Elm port. `Main` then refreshes the current page, keeping its filters,
+  selections, and content.
+- Every event carries an ID derived from the ledger's state. `EventSource`
+  reconnects a dropped stream on its own and sends the last ID, and the server
+  replies with an event only if the state has changed since.
+- `EventSource` gives up after a response other than 200, for example from a proxy
+  while the backend restarts. `main.js` then opens a new one every 5 seconds and
+  refreshes once when it connects.
 
 Freshness and revision mismatches travel in every response's metadata, so pages
 can keep stale content visible while a refresh is in flight and reset paginated

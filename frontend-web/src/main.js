@@ -54,15 +54,38 @@ let deferredPrompt;
 addEventListener("beforeinstallprompt", (event) => { event.preventDefault(); deferredPrompt = event; app.ports.promptInstallReady.send(null); });
 app.ports.promptInstall.subscribe(() => { if (deferredPrompt) deferredPrompt.prompt().finally(() => { deferredPrompt = null; }); });
 
-let journalEvents = null;
-app.ports.setActiveLedger.subscribe((ledgerId) => {
-  journalEvents?.close();
-  journalEvents = null;
-  if (!ledgerId) return;
-  journalEvents = new EventSource(`/api/v1/ledgers/${encodeURIComponent(ledgerId)}/events`);
-  for (const eventType of ["revision", "state"]) {
-    journalEvents.addEventListener(eventType, (event) => {
-      app.ports.journalChanged.send({ ledgerId, state: event.data });
+const RECONNECT_DELAY_MS = 5000;
+let disconnectJournal = () => {};
+const connectJournal = (ledgerId) => {
+  let events = null;
+  let reconnectTimer = null;
+  let mayHaveMissedChanges = false;
+  const refresh = (state) => app.ports.journalChanged.send({ ledgerId, state });
+  const open = () => {
+    let opened = false;
+    events = new EventSource(`/api/v1/ledgers/${encodeURIComponent(ledgerId)}/events`);
+    for (const eventType of ["revision", "state"]) {
+      events.addEventListener(eventType, (event) => refresh(event.data));
+    }
+    events.addEventListener("open", () => {
+      opened = true;
+      if (!mayHaveMissedChanges) return;
+      mayHaveMissedChanges = false;
+      refresh("reconnected");
     });
-  }
+    events.addEventListener("error", () => {
+      const closed = events.readyState === EventSource.CLOSED;
+      // The browser retries a dropped stream itself and sends Last-Event-ID, so the server replays
+      // what was missed. It has no id to send if the stream never opened, and it gives up for good
+      // on any response but 200; a new EventSource starts without the id too.
+      if (closed || !opened) mayHaveMissedChanges = true;
+      if (closed) reconnectTimer = setTimeout(open, RECONNECT_DELAY_MS);
+    });
+  };
+  open();
+  return () => { clearTimeout(reconnectTimer); events.close(); };
+};
+app.ports.setActiveLedger.subscribe((ledgerId) => {
+  disconnectJournal();
+  disconnectJournal = ledgerId ? connectJournal(ledgerId) : () => {};
 });

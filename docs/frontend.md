@@ -396,9 +396,14 @@ events.addEventListener("revision", (event) =>
 );
 ```
 
-`Main` handles `JournalChanged` by refreshing the current page. `EventSource`
-reconnects on its own, so no retry logic lives in the app. This is what makes an
-open dashboard reflect edits without a manual reload.
+`Main` handles `JournalChanged` through `Page.refresh`, which refetches the
+current page but keeps its query, period, selections, and content; `Page.init` is
+for navigation. This is what makes an open dashboard reflect edits without a
+manual reload.
+
+`EventSource` reconnects a dropped stream on its own, and the server replays a
+missed change. When it closes for good (any response but 200), `main.js` opens a
+new one after 5 seconds and refreshes the page once it connects.
 
 ## PWA
 

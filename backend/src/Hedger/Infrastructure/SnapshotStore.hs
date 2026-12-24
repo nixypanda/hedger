@@ -10,6 +10,7 @@ module Hedger.Infrastructure.SnapshotStore (
     loadSnapshot,
     newSnapshotStore,
     readCurrentSnapshot,
+    readGeneration,
     readLastReloadError,
     readSnapshotStore,
     reloadSnapshot,
@@ -122,6 +123,11 @@ samePublishedState previous next =
 -- | The revision currently published, or @""@ before the first successful load.
 currentRevision :: SnapshotStore -> IO Text
 currentRevision SnapshotStore{..} = storeRevision <$> readTVarIO storeState
+
+-- | The published state together with its generation, read as one transaction.
+readGeneration :: SnapshotStore -> IO (Int, SnapshotStoreRead)
+readGeneration SnapshotStore{..} =
+    atomically ((,) <$> readTVar storeGeneration <*> readTVar storeState)
 
 currentGeneration :: SnapshotStore -> IO Int
 currentGeneration SnapshotStore{..} = readTVarIO storeGeneration

@@ -277,7 +277,8 @@ Thin use cases in `AppM`. No ledger calculations live here.
   `from` date.
 - `PageRequest` — shared pagination limits and date-range parsing.
 - `Events` — waits for each store's reload generation and exposes revision and
-  reload-state events to the SSE endpoint.
+  reload-state events to the SSE endpoint, with an ID derived from the content so
+  that a returning client can tell whether it missed a change.
 - `System` — health probes and the bootstrap response.
 - `Internal.Cursor` — cursor encoding (revision + query fingerprint + reference
   date + ordering string).
@@ -419,7 +420,10 @@ GET /api/v1/ledgers/{id}/events -> text/event-stream
 
 A Server-Sent Events stream. It emits a `revision` event after a successful
 reload, a `state` event when a load fails, and a heartbeat comment every 15
-seconds otherwise. See
+seconds otherwise. Every event has an ID that depends only on the ledger's state,
+so it survives a server restart. A new connection receives the current ID without
+an event; one that sends a different `Last-Event-ID` receives the current state as
+an event. See
 [architecture.md](architecture.md) for the client side.
 
 ## Error shape

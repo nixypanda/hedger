@@ -8,16 +8,21 @@ module Hedger.Interface.HTTP.Endpoints.Events (
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (race)
 import Data.ByteString.Builder (Builder, byteString)
+import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TextEncoding
+import Network.Wai qualified as Wai
 import Network.Wai.EventSource (ServerEvent (..), eventSourceAppIO)
 import Servant
 
 import Hedger.Application.AppM (Env)
 import Hedger.Application.Events (
     EventState (..),
+    EventStateId (..),
+    Resumption (..),
     StateSubscription,
     awaitNextState,
+    eventStateId,
     subscribeToStates,
  )
 
@@ -34,21 +39,47 @@ eventsServer environment _requestId =
 
 eventsApplicationWithHeartbeat :: HeartbeatInterval -> Env -> Application
 eventsApplicationWithHeartbeat interval environment request sendResponse = do
-    subscription <- subscribeToStates environment
-    eventSourceAppIO (nextServerEvent interval subscription) request sendResponse
+    (subscription, resumption) <- subscribeToStates environment (lastEventId request)
+    -- The first event answers the subscription itself; the rest follow the store.
+    opening <- newIORef (Just (resumptionEvent resumption))
+    let nextEvent =
+            atomicModifyIORef' opening (Nothing,)
+                >>= maybe (nextServerEvent interval subscription) pure
+    eventSourceAppIO nextEvent request sendResponse
+
+lastEventId :: Wai.Request -> Maybe EventStateId
+lastEventId request = do
+    raw <- lookup "Last-Event-ID" (Wai.requestHeaders request)
+    either (const Nothing) (Just . EventStateId) (TextEncoding.decodeUtf8' raw)
+
+{- | An event without data is not dispatched by the browser, yet its id is
+remembered and sent back on reconnection. That lets a client that connected once
+detect a missed change without being told to refresh on its first connection.
+-}
+resumptionEvent :: Resumption -> ServerEvent
+resumptionEvent resumption =
+    case resumption of
+        UpToDate (EventStateId current) -> ServerEvent Nothing (Just (textData current)) []
+        Missed state -> stateEvent state
 
 nextServerEvent :: HeartbeatInterval -> StateSubscription -> IO ServerEvent
 nextServerEvent (HeartbeatInterval interval) subscription = do
     result <- race (awaitNextState subscription) (threadDelay interval)
     pure $
         case result of
-            Left (EventRevision revision) ->
-                ServerEvent (Just (byteString "revision")) Nothing [textData revision]
-            Left EventStale ->
-                ServerEvent (Just (byteString "state")) Nothing [byteString "stale"]
-            Left EventUnavailable ->
-                ServerEvent (Just (byteString "state")) Nothing [byteString "unavailable"]
+            Left state -> stateEvent state
             Right () -> CommentEvent (byteString "heartbeat")
+
+stateEvent :: EventState -> ServerEvent
+stateEvent state =
+    ServerEvent (Just (byteString name)) (Just (textData identifier)) [payload]
+  where
+    EventStateId identifier = eventStateId state
+    (name, payload) =
+        case state of
+            EventRevision revision -> ("revision", textData revision)
+            EventStale _ -> ("state", byteString "stale")
+            EventUnavailable -> ("state", byteString "unavailable")
 
 heartbeatInterval :: HeartbeatInterval
 heartbeatInterval = HeartbeatInterval 15000000
