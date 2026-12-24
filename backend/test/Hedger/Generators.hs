@@ -6,6 +6,12 @@ module Hedger.Generators (
     Intent (..),
     genIntentTransaction,
     genSnapshot,
+    LedgerEntry (..),
+    genLedgerEntries,
+    typedSnapshot,
+    accountTypeOf,
+    accountsOfTypes,
+    equityAccount,
     genPriceDirective,
 
     -- * Amounts and commodities
@@ -33,6 +39,7 @@ module Hedger.Generators (
 ) where
 
 import Data.Decimal (Decimal, realFracToDecimal)
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -44,7 +51,7 @@ import Hedgehog.Range qualified as Range
 import Hledger.Data.Amount (mixed, num)
 import Hledger.Data.Journal (nulljournal)
 import Hledger.Data.Posting (nullposting)
-import Hledger.Data.Transaction (nulltransaction)
+import Hledger.Data.Transaction (nulltransaction, txnTieKnot)
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Domain.Investment (
@@ -202,12 +209,98 @@ genTwoDistinct values = do
 
 {- | A whole ledger: a nonempty list of transactions drawn from a random
 nonempty subset of 'Intent's (with repetitions), packaged as a 'Snapshot'.
+Postings are tied to their transactions; without that they have no date and fall
+outside every report.
 -}
 genSnapshot :: Gen Snapshot
 genSnapshot = do
     intents <- Gen.list (Range.linear 1 24) (Gen.element [minBound .. maxBound])
     transactions <- traverse genIntentTransaction intents
-    pure (mkSnapshot nulljournal{Hledger.jtxns = transactions} "md5:synthetic")
+    pure (mkSnapshot nulljournal{Hledger.jtxns = fmap txnTieKnot transactions} "md5:synthetic")
+
+{- | One unit of movement between two accounts, signed from the first account's
+side. Either sign is generated for every pair, so refunds, income reversals and
+liabilities in credit all occur.
+-}
+data LedgerEntry = LedgerEntry
+    { entryDay :: Day
+    , entryPostingDay :: Maybe Day
+    , entryTo :: Text
+    , entryFrom :: Text
+    , entryQuantity :: Decimal
+    , entryCommodity :: Text
+    }
+    deriving stock (Eq, Show)
+
+{- | Accounts whose types are declared by the journal; the names of the last few
+say nothing about their type.
+-}
+typedAccounts :: [(Text, Hledger.AccountType)]
+typedAccounts =
+    [ ("assets:bank:checking", Hledger.Cash)
+    , ("assets:property:home", Hledger.Asset)
+    , ("liabilities:card", Hledger.Liability)
+    , ("liabilities:loan:home", Hledger.Liability)
+    , ("income:salary", Hledger.Revenue)
+    , ("expenses:food", Hledger.Expense)
+    , ("expenses:travel:rail", Hledger.Expense)
+    , (equityAccount, Hledger.Equity)
+    , ("caixa", Hledger.Cash)
+    , ("divida:carro", Hledger.Liability)
+    , ("receitas:renda", Hledger.Revenue)
+    , ("despesas:casa", Hledger.Expense)
+    ]
+
+accountTypeOf :: Text -> Maybe Hledger.AccountType
+accountTypeOf account = lookup account typedAccounts
+
+accountsOfTypes :: [Hledger.AccountType] -> [Text]
+accountsOfTypes types =
+    [account | (account, accountType) <- typedAccounts, accountType `elem` types]
+
+equityAccount :: Text
+equityAccount = "equity:owner"
+
+genLedgerEntries :: Gen [LedgerEntry]
+genLedgerEntries = Gen.list (Range.linear 1 16) genLedgerEntry
+
+genLedgerEntry :: Gen LedgerEntry
+genLedgerEntry = do
+    entryDay <- genLedgerDate
+    entryPostingDay <- Gen.maybe (flip addDays entryDay <$> signedUpTo 60)
+    (entryTo, entryFrom) <- genTwoDistinct (fmap fst typedAccounts)
+    entryQuantity <- fromInteger <$> Gen.filter (/= 0) (signedUpTo 10000)
+    pure LedgerEntry{entryCommodity = displayCommodity, ..}
+  where
+    signedUpTo limit = Gen.integral (Range.linearFrom 0 (negate limit) limit)
+
+typedSnapshot :: [LedgerEntry] -> Snapshot
+typedSnapshot entries =
+    mkSnapshot
+        nulljournal
+            { Hledger.jaccounttypes = Map.fromList typedAccounts
+            , Hledger.jtxns = zipWith entryTransaction [1 ..] entries
+            }
+        "md5:typed"
+
+entryTransaction :: Integer -> LedgerEntry -> Hledger.Transaction
+entryTransaction index entry =
+    txnTieKnot
+        nulltransaction
+            { Hledger.tindex = index
+            , Hledger.tdate = entry.entryDay
+            , Hledger.tpostings =
+                [ side entry.entryTo entry.entryQuantity
+                , side entry.entryFrom (negate entry.entryQuantity)
+                ]
+            }
+  where
+    side account quantity =
+        nullposting
+            { Hledger.paccount = account
+            , Hledger.pdate = entry.entryPostingDay
+            , Hledger.pamount = mixed [(num quantity){Hledger.acommodity = entry.entryCommodity}]
+            }
 
 {- | A price directive stating that one unit of @symbol@ is worth @price@ units
 of the display commodity.

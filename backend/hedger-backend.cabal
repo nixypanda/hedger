@@ -156,6 +156,7 @@ test-suite hedger-backend-test
     Hedger.Domain.ValuationSpec
     Hedger.Domain.XirrSpec
     Hedger.Generators
+    Hedger.Application.AccountRegisterQuerySpec
     Hedger.Application.Internal.CursorSpec
     Hedger.Infrastructure.JournalWatcherSpec
     Hedger.Infrastructure.SnapshotStoreSpec

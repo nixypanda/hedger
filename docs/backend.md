@@ -261,7 +261,8 @@ Thin use cases in `AppM`. No ledger calculations live here.
   (`inacct:`, `inacctonly:`, `interval:`) are rejected; query text is capped at
   2048 characters.
 - `Accounts` / `AccountRegisterQuery` — account-tree construction and register
-  query with date-range filtering.
+  query with date-range filtering. Running balances include everything before the
+  `from` date.
 - `PageRequest` — shared pagination limits and date-range parsing.
 - `Events` — waits for each store's reload generation and exposes revision and
   reload-state events to the SSE endpoint.

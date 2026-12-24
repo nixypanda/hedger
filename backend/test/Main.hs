@@ -4,6 +4,7 @@ module Main (
 
 import Test.Tasty (defaultMain, testGroup)
 
+import Hedger.Application.AccountRegisterQuerySpec (accountRegisterQuerySpec)
 import Hedger.Application.AppMSpec (appMSpec)
 import Hedger.Application.EventsSpec (eventsSpec)
 import Hedger.Application.Internal.CursorSpec (cursorSpec)
@@ -52,4 +53,5 @@ main =
             , valuationSpec
             , xirrSpec
             , appMSpec
+            , accountRegisterQuerySpec
             ]

@@ -88,6 +88,8 @@ reportSpecFor snapshot dateRange =
     ReportOptions.defreportspec
         { ReportOptions._rsDay = maybe (fromGregorian 1970 1 1) id snapshot.latestJournalDate
         , ReportOptions._rsQuery = dateQuery dateRange
+        , ReportOptions._rsReportOpts =
+            ReportOptions.defreportopts{ReportOptions.balanceaccum_ = ReportOptions.Historical}
         }
 
 valuedReportSpec :: Text -> ReportOptions.ReportSpec -> ReportOptions.ReportSpec
