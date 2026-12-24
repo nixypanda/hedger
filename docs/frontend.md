@@ -391,6 +391,7 @@ The frontend is a Progressive Web App:
   URL, Hedger identity.
 - `public/sw.js` — service worker with app-shell caching of static assets, SPA
   fallback for navigation, and `/api/*` bypass (API responses are never cached).
+  Only a successful, non-redirected HTML response replaces the offline shell.
 - `main.js` registers the service worker in production and unregisters/caches-
   clears it in development.
 - `Pwa.elm` models service-worker state (installing, update-ready, controlling)
