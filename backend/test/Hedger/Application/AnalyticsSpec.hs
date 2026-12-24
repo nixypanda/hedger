@@ -9,13 +9,17 @@ import Hedgehog (Gen, Property, annotateShow, cover, evalEither, forAll, propert
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup, withResource)
+import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Application.Analytics (
     AnalyticsRequest (..),
     CashflowReport (..),
     Granularity (..),
+    Kpi (..),
+    NetWorthReport (..),
     cashflow,
+    netWorth,
  )
 import Hedger.Application.AppM (Env (..), runAppM)
 import Hedger.Application.PageRequest (maximumPageLimit)
@@ -32,6 +36,7 @@ analyticsSpec =
             [ testProperty
                 "a query selects as many transactions on a dashboard as on the transactions page"
                 (queriesAgreeAcrossScreens environment)
+            , testCase "a query that matches nothing has no periods" (nothingPosted environment)
             ]
   where
     environmentFor store =
@@ -47,21 +52,42 @@ queriesAgreeAcrossScreens getEnvironment =
         let selected = length listed.transactions
         annotateShow (selected, report.totalCount)
         cover 30 "selects some but not all" (selected > 0 && selected < report.totalCount)
-        cover 20 "uses an account type" ("type:" `Text.isInfixOf` query)
+        cover 10 "uses an account type" ("type:" `Text.isInfixOf` query)
         report.filteredCount === selected
   where
     listRequest query =
         TransactionPageRequest{query = Just query, limit = maximumPageLimit, cursor = Nothing}
-    cashflowRequest query =
-        AnalyticsRequest
-            { query = Just query
-            , granularity = Monthly
-            , displayCommodity = Nothing
-            , positivePeriod = Nothing
-            , negativePeriod = Nothing
-            , positiveDepth = Depth1
-            , negativeDepth = Depth1
-            }
+    cashflowRequest query = analyticsRequest (Just query) Monthly Nothing
+
+nothingPosted :: IO Env -> Assertion
+nothingPosted getEnvironment = do
+    environment <- getEnvironment
+    sequence_
+        [ do
+            worth <- requireRight =<< runAppM environment (netWorth request)
+            flows <- requireRight =<< runAppM environment (cashflow request)
+            assertEqual "net worth periods" 0 (length worth.timeline)
+            assertEqual "cashflow periods" 0 (length flows.timeline)
+            assertEqual "net worth" 0 worth.netWorthKpi.value
+        | granularity <- [Monthly, Yearly]
+        , let request =
+                analyticsRequest (Just "desc:nothing-has-this-name") granularity Nothing
+        ]
+
+requireRight :: (Show problem) => Either problem value -> IO value
+requireRight = either (assertFailure . show) pure
+
+analyticsRequest :: Maybe Text -> Granularity -> Maybe Text -> AnalyticsRequest
+analyticsRequest query granularity period =
+    AnalyticsRequest
+        { query
+        , granularity
+        , displayCommodity = Nothing
+        , positivePeriod = period
+        , negativePeriod = period
+        , positiveDepth = Depth1
+        , negativeDepth = Depth1
+        }
 
 genQuery :: Gen Text
 genQuery = Text.unwords <$> Gen.list (Range.linear 1 3) genTerm

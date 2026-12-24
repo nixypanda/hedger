@@ -7,6 +7,7 @@ module Hedger.Domain.Snapshot (
     postedOn,
     accountTypeOf,
     hasOwnPostingDates,
+    postingDays,
     isCurrency,
 ) where
 
@@ -151,12 +152,22 @@ posting to be linked to its transaction.
 postedOn :: Hledger.Transaction -> Hledger.Posting -> Day
 postedOn transaction posting = fromMaybe transaction.tdate posting.pdate
 
-{- | Whether a posting of this transaction carries another date than its own, which
-few do. Its remaining transactions fall in a period as a whole.
+{- | Whether any posting has a date other than its transaction's. Few transactions
+do. In all others every posting is dated by the transaction, so nothing needs to look
+at the postings one by one.
 -}
 hasOwnPostingDates :: Snapshot -> Hledger.Transaction -> Bool
 hasOwnPostingDates snapshot transaction =
     transaction.tindex `Set.member` snapshot.ownPostingDates
+
+-- | Every day on which one of these transactions has a posting.
+postingDays :: Snapshot -> [Hledger.Transaction] -> Set Day
+postingDays snapshot transactions = Set.fromList (concatMap days transactions)
+  where
+    days transaction
+        | hasOwnPostingDates snapshot transaction =
+            fmap (postedOn transaction) transaction.tpostings
+        | otherwise = [transaction.tdate | not (null transaction.tpostings)]
 
 accountTreeFrom :: [Hledger.Transaction] -> Hledger.Account Hledger.BalanceData
 accountTreeFrom transactions =

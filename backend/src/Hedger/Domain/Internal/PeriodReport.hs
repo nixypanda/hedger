@@ -42,8 +42,6 @@ import Hedger.Domain.Period (
     ReportPeriod,
     atIndex,
     lastMaybe,
-    minimumMaybe,
-    monthKey,
     periodContaining,
     periodsBetween,
     reportInterval,
@@ -52,7 +50,14 @@ import Hedger.Domain.Period (
     reportPeriodStart,
     takeLast,
  )
-import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf, postedOn, postedThrough, throughDay)
+import Hedger.Domain.Snapshot (
+    Snapshot (..),
+    accountTypeOf,
+    postedOn,
+    postedThrough,
+    postingDays,
+    throughDay,
+ )
 import Hedger.Domain.Valuation (
     Conversion (..),
     conversionFromMixed,
@@ -146,7 +151,7 @@ periodicBalanceReport
       where
         current = throughDay asOfDay snapshot
         posted = postedThrough asOfDay transactions
-        reportPeriod = reportWindow cadence asOfDay posted
+        reportPeriod = reportWindow snapshot cadence asOfDay posted
         -- A flow is worth what was exchanged at the time, a balance its market
         -- value. hledger values flows either at cost or at market, without a
         -- fallback, so flows are valued before they reach the report.
@@ -209,8 +214,8 @@ periodicBalanceReport
 {- | From the first posting to the as-of day: the last 24 months, or every year.
 A reader who looks at years expects all of them.
 -}
-reportWindow :: Cadence -> Day -> [Hledger.Transaction] -> Hledger.Period
-reportWindow cadence asOfDay posted =
+reportWindow :: Snapshot -> Cadence -> Day -> [Hledger.Transaction] -> Hledger.Period
+reportWindow snapshot cadence asOfDay posted =
     case selectedPeriods of
         [] -> Hledger.PeriodAll
         first : rest ->
@@ -218,12 +223,7 @@ reportWindow cadence asOfDay posted =
                 (reportPeriodStart first)
                 (addDays 1 (reportPeriodEnd (fromMaybe first (lastMaybe rest))))
   where
-    firstDay =
-        minimumMaybe
-            [ postedOn transaction posting
-            | transaction <- posted
-            , posting <- transaction.tpostings
-            ]
+    firstDay = Set.lookupMin (postingDays snapshot posted)
     periods = maybe [] (\day -> periodsBetween cadence day asOfDay) firstDay
     selectedPeriods =
         case cadence of
@@ -235,25 +235,27 @@ reportPeriodsFrom cadence report =
     periodContaining cadence <$> mapMaybe HledgerDates.spanStart report.prDates
 
 {- | The periods worth showing: years without a gap, but only the months with
-postings, and always the last one, which contains the as-of day.
+postings, and always the last one, which contains the as-of day. There are none
+when nothing is posted.
 
 hledger buckets by posting date, which may differ from the transaction's.
 Selecting months by transaction date would hide the bucket holding such a posting.
 -}
-periodsWithData :: Cadence -> [Hledger.Transaction] -> [ReportPeriod] -> [ReportPeriod]
-periodsWithData cadence transactions periods =
-    case cadence of
-        EveryMonth ->
-            let dataMonths =
-                    Set.fromList
-                        [ monthKey (postedOn transaction posting)
-                        | transaction <- transactions
-                        , posting <- transaction.tpostings
-                        ]
-                shown =
-                    maybe id (Set.insert . reportPeriodKey) (lastMaybe periods) dataMonths
-             in filter ((`Set.member` shown) . reportPeriodKey) periods
-        EveryFiscalYear _ -> periods
+periodsWithData :: Snapshot -> Cadence -> [Hledger.Transaction] -> [ReportPeriod] -> [ReportPeriod]
+periodsWithData snapshot cadence transactions periods
+    | Set.null days = []
+    | otherwise =
+        case cadence of
+            EveryMonth ->
+                let lastKey = reportPeriodKey <$> lastMaybe periods
+                    isShown period =
+                        Just (reportPeriodKey period) == lastKey || hasPosting period
+                 in filter isShown periods
+            EveryFiscalYear _ -> periods
+  where
+    days = postingDays snapshot transactions
+    hasPosting period =
+        maybe False (<= reportPeriodEnd period) (Set.lookupGE (reportPeriodStart period) days)
 
 reportTotals :: Text -> ReportSide -> [Conversion Decimal]
 reportTotals commodity side = fmap (conversionFromMixed commodity) side.columns

@@ -3,7 +3,6 @@ module Hedger.Application.TransactionQuerySpec (
 ) where
 
 import Data.List qualified as List
-import Data.Maybe (fromMaybe)
 import Data.Text qualified as Text
 import Data.Time (fromGregorian)
 import Hedgehog (Gen, Property, assert, failure, footnote, forAll, property, (===))

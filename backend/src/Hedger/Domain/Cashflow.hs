@@ -95,7 +95,7 @@ computeCashflow
         incomeSide = reportSide snapshot incomeTypes combinedReport
         expenseSide = reportSide snapshot [Hledger.Expense] combinedReport
         reportPeriods = reportPeriodsFrom cadence combinedReport
-        dataPeriods = periodsWithData cadence posted reportPeriods
+        dataPeriods = periodsWithData snapshot cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         incomeTotals = fmap (fmap negate) (reportTotals commodity incomeSide)
         expenseTotals = reportTotals commodity expenseSide

@@ -119,7 +119,7 @@ computeNetWorth
         -- CalcGain is a different balance calculation, so it cannot share the report above.
         gainSide = wholeReport (gainPeriodicReport snapshot posted asOfDay cadence commodity)
         reportPeriods = reportPeriodsFrom cadence combinedReport
-        dataPeriods = periodsWithData cadence posted reportPeriods
+        dataPeriods = periodsWithData snapshot cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         assetTotals = reportTotals commodity assetSide
         liabilityTotals = fmap (fmap negate) (reportTotals commodity liabilitySide)
