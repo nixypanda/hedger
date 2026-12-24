@@ -70,6 +70,32 @@ suite =
                     |> Decode.decodeString Investments.decoder
                     |> Result.map (.children >> List.map .account)
                     |> Expect.equal (Ok [ Nothing ])
+        , test "one explanation is open until it is tapped again or left" <|
+            \_ ->
+                let
+                    after messages =
+                        List.foldl (\msg model -> Tuple.first (Page.update msg model))
+                            (Tuple.first Page.init)
+                            messages
+                            |> Page.explained
+
+                    value =
+                        Page.ExplanationToggled Page.ValueStatement
+
+                    profit =
+                        Page.ExplanationToggled Page.ProfitStatement
+                in
+                [ after [ value, profit ]
+                , after [ value, value ]
+                , after [ value, Page.ExplanationClosed Page.ValueStatement ]
+                , after [ profit, Page.ExplanationClosed Page.ValueStatement ]
+                ]
+                    |> Expect.equal
+                        [ Just Page.ProfitStatement
+                        , Nothing
+                        , Nothing
+                        , Just Page.ProfitStatement
+                        ]
         , test "granularity and drilldown selections update request state" <|
             \_ ->
                 let

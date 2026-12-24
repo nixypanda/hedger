@@ -280,9 +280,10 @@ Investment performance tracker. Fetches `POST /api/v1/ledgers/{id}/investments/q
 - Monthly/yearly granularity toggle and synchronized period selection.
 - Account drill-down with breadcrumbs and child holdings, including closed ones. A "Not
   attributed" row holds what no child account owns and cannot be opened.
-- Breakdown of the selected period as three sums with unabbreviated amounts: capital,
-  retained income and unrealised gain make up the value; gains, income and fees make up the
-  profit; net contribution and profit make up the value.
+- Breakdown of the selected period as three sums with unabbreviated amounts. Value:
+  capital, retained income and unrealised gain. Profit: gains, dividends and interest, less
+  fees. Your money: net contribution and profit, which also make up the value. A "?" next to
+  each name explains it on hover, keyboard focus or tap (`Ui.Hint`).
 - Completeness badges (complete/partial/unavailable) and warnings.
 
 ### Account tree (`Page.Account`)

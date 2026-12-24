@@ -2,8 +2,10 @@ module Page.Investments exposing
     ( ChartMode(..)
     , Model
     , Msg(..)
+    , Statement(..)
     , accountPrefix
     , chartMode
+    , explained
     , granularity
     , init
     , initForLedger
@@ -40,6 +42,7 @@ import Ui.Common as Common
 import Ui.DesignTokens as Tokens
 import Ui.Env exposing (Env)
 import Ui.Feedback as Feedback
+import Ui.Hint as Hint
 import Ui.Icon as Icon exposing (Icon)
 import Ui.Input
 import Ui.Motion as Motion
@@ -71,12 +74,21 @@ type alias ModelData =
     , chartMode : ChartMode
     , accountPrefix : Maybe String
     , selectedPeriod : Maybe String
+    , explained : Maybe Statement
     }
 
 
 type ChartMode
     = ValueChart
     | ReturnsChart
+
+
+{-| The sums that the figures of a period are laid out as.
+-}
+type Statement
+    = ValueStatement
+    | ProfitStatement
+    | MoneyStatement
 
 
 init : ( Model, Cmd Msg )
@@ -96,6 +108,7 @@ initForLedger ledgerId =
             , chartMode = ValueChart
             , accountPrefix = Nothing
             , selectedPeriod = Nothing
+            , explained = Nothing
             }
     in
     ( Model data, fetch data.activeRequestToken data )
@@ -113,6 +126,8 @@ type Msg
     | AccountSelected String
     | PortfolioSelected
     | PeriodSelected String
+    | ExplanationToggled Statement
+    | ExplanationClosed Statement
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
@@ -135,6 +150,20 @@ update msg (Model data) =
 
         PeriodSelected period ->
             ( Model { data | selectedPeriod = Just period }, Cmd.none )
+
+        ExplanationToggled statement ->
+            if data.explained == Just statement then
+                ( Model { data | explained = Nothing }, Cmd.none )
+
+            else
+                ( Model { data | explained = Just statement }, Cmd.none )
+
+        ExplanationClosed statement ->
+            if data.explained == Just statement then
+                ( Model { data | explained = Nothing }, Cmd.none )
+
+            else
+                ( Model data, Cmd.none )
 
         ResponseLoaded token result ->
             if token /= data.activeRequestToken then
@@ -240,6 +269,11 @@ granularity (Model data) =
 chartMode : Model -> ChartMode
 chartMode (Model data) =
     data.chartMode
+
+
+explained : Model -> Maybe Statement
+explained (Model data) =
+    data.explained
 
 
 selectedPeriod : Model -> Maybe String
@@ -352,6 +386,7 @@ content theme viewport data =
                     viewport
                     data.chartMode
                     data.selectedPeriod
+                    data.explained
                     response
             )
                 :: refreshFailureNotice theme data.response
@@ -370,9 +405,10 @@ investmentDashboard :
     -> Viewport
     -> ChartMode
     -> Maybe String
+    -> Maybe Statement
     -> Investments.Response
     -> Element Msg
-investmentDashboard theme viewport selectedMode selected response =
+investmentDashboard theme viewport selectedMode selected openStatement response =
     let
         layout =
             Viewport.contentLayout viewport
@@ -398,6 +434,7 @@ investmentDashboard theme viewport selectedMode selected response =
             chartWidth
             selectedMode
             selected
+            openStatement
             response
         , investmentWarnings theme response.warnings
         ]
@@ -874,9 +911,10 @@ investmentMasterDetail :
     -> Int
     -> ChartMode
     -> Maybe String
+    -> Maybe Statement
     -> Investments.Response
     -> Element Msg
-investmentMasterDetail layout theme commodity chartWidth selectedMode selected response =
+investmentMasterDetail layout theme commodity chartWidth mode selected openStatement response =
     let
         navigator =
             investmentNavigator theme commodity response.breadcrumbs response.children
@@ -888,10 +926,11 @@ investmentMasterDetail layout theme commodity chartWidth selectedMode selected r
                 commodity
                 response.metadata.asOf
                 chartWidth
-                selectedMode
+                mode
                 selected
                 response.summary
                 response.timeline
+                openStatement
     in
     if Viewport.isCompact layout then
         Element.column [ Element.width Element.fill, Element.spacing Tokens.space16 ]
@@ -919,8 +958,9 @@ investmentHistoryCard :
     -> Maybe String
     -> Investments.Summary
     -> List Investments.TimelinePoint
+    -> Maybe Statement
     -> Element Msg
-investmentHistoryCard layout theme commodity asOf chartWidth mode selected summary timeline =
+investmentHistoryCard layout theme commodity asOf chartWidth mode selected summary points open =
     Surface.card theme
         [ Element.row [ Element.width Element.fill ]
             [ Element.column [ Element.spacing Tokens.space2 ]
@@ -929,9 +969,9 @@ investmentHistoryCard layout theme commodity asOf chartWidth mode selected summa
                 ]
             , Element.el [ Element.alignRight ] (chartModeControl theme mode)
             ]
-        , investmentPerformanceChart theme commodity asOf chartWidth mode selected timeline
-        , investmentBreakdown layout theme commodity asOf selected summary timeline
-        , investmentChartLegend theme mode timeline
+        , investmentPerformanceChart theme commodity asOf chartWidth mode selected points
+        , investmentBreakdown layout theme commodity asOf selected summary points open
+        , investmentChartLegend theme mode points
         ]
 
 
@@ -1377,8 +1417,9 @@ investmentBreakdown :
     -> Maybe String
     -> Investments.Summary
     -> List Investments.TimelinePoint
-    -> Element msg
-investmentBreakdown layout theme commodity asOf selected current points =
+    -> Maybe Statement
+    -> Element Msg
+investmentBreakdown layout theme commodity asOf selected current points openStatement =
     let
         selectedPoint =
             selected
@@ -1396,7 +1437,9 @@ investmentBreakdown layout theme commodity asOf selected current points =
         statements =
             [ investmentStatement theme
                 commodity
-                { parts =
+                openStatement
+                { statement = ValueStatement
+                , parts =
                     [ ( "Invested capital", summary.purchaseCost )
                     , ( "Retained income", summary.retainedIncome )
                     , ( "Unrealised gain", summary.gainLoss )
@@ -1405,17 +1448,21 @@ investmentBreakdown layout theme commodity asOf selected current points =
                 }
             , investmentStatement theme
                 commodity
-                { parts =
+                openStatement
+                { statement = ProfitStatement
+                , parts =
                     [ ( "Unrealised gain", summary.gainLoss )
                     , ( "Realised gain", summary.realisedGain )
-                    , ( "Attributed income", summary.attributedIncome )
+                    , ( "Dividends & interest", summary.attributedIncome )
                     , ( "Fees", Maybe.map Decimal.negate summary.fees )
                     ]
                 , total = ( "Total profit", summary.totalProfit )
                 }
             , investmentStatement theme
                 commodity
-                { parts =
+                openStatement
+                { statement = MoneyStatement
+                , parts =
                     [ ( "Net contribution", summary.netContribution )
                     , ( "Total profit", summary.totalProfit )
                     ]
@@ -1448,13 +1495,18 @@ investmentBreakdown layout theme commodity asOf selected current points =
 investmentStatement :
     Theme
     -> String
+    -> Maybe Statement
     ->
-        { parts : List ( String, Maybe Decimal )
+        { statement : Statement
+        , parts : List ( String, Maybe Decimal )
         , total : ( String, Maybe Decimal )
         }
-    -> Element msg
-investmentStatement theme commodity { parts, total } =
+    -> Element Msg
+investmentStatement theme commodity openStatement { statement, parts, total } =
     let
+        { id, title, explanation } =
+            describeStatement statement
+
         line weight ( label, value ) =
             Element.row [ Element.width Element.fill, Element.spacing Tokens.space8 ]
                 [ Typography.mutedCaption theme label
@@ -1480,9 +1532,48 @@ investmentStatement theme commodity { parts, total } =
         , Element.alignTop
         , Element.spacing Tokens.space8
         ]
-        (List.map (line Typography.Medium) parts
+        (Hint.heading theme
+            { id = id
+            , title = title
+            , explanation = explanation
+            , open = openStatement == Just statement
+            , onToggle = ExplanationToggled statement
+            , onClose = ExplanationClosed statement
+            }
+            :: List.map (line Typography.Medium) parts
             ++ [ Surface.hairline theme, line Typography.SemiBold total ]
         )
+
+
+describeStatement : Statement -> { id : String, title : String, explanation : String }
+describeStatement statement =
+    case statement of
+        ValueStatement ->
+            { id = "explain-investment-value"
+            , title = "Value"
+            , explanation =
+                "What your investments are worth, and what that is made of: what you paid "
+                    ++ "for the holdings you still have, income that stayed invested, and "
+                    ++ "gains you have not sold yet."
+            }
+
+        ProfitStatement ->
+            { id = "explain-investment-profit"
+            , title = "Profit"
+            , explanation =
+                "Everything your investments have earned so far: gains you have not sold "
+                    ++ "yet, gains from sales, and dividends and interest, minus fees. Income "
+                    ++ "paid out to your bank counts here but is no longer part of the value."
+            }
+
+        MoneyStatement ->
+            { id = "explain-investment-money"
+            , title = "Your money"
+            , explanation =
+                "How much of the value is your own money. Net contribution is what you put "
+                    ++ "in minus what you got back, including dividends and interest paid "
+                    ++ "out to you. The rest of the value is profit."
+            }
 
 
 investmentChartLegend : Theme -> ChartMode -> List Investments.TimelinePoint -> Element msg
