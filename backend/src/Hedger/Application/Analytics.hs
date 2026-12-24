@@ -81,7 +81,7 @@ import Hedger.Domain.NetWorth (
     TimelinePoint (..),
     computeNetWorth,
  )
-import Hedger.Domain.Period (atIndex, epoch, monthOfYearValue, reportPeriodKey)
+import Hedger.Domain.Period (atIndex, epoch, lastMaybe, monthOfYearValue, reportPeriodKey)
 import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
@@ -209,17 +209,19 @@ netWorth request = do
                 request.negativeDepth
         points = figures.timeline
         negligible = negligibleIn snapshot commodity
-        kpi select = kpiFor negligible figures.selectedKey select points
+        showsLatest = figures.selectedKey == fmap (.period) (lastMaybe points)
+        kpi select current =
+            (if showsLatest then (`useCurrent` current) else id)
+                (kpiFor negligible figures.selectedKey select points)
     pure
         NetWorthReport
             { metadata = responseMetadata
             , displayCommodity = commodity
             , negligible
             , granularity = request.granularity
-            , netWorthKpi = useCurrent (kpi (.net)) figures.currentNetWorth
-            , assetsKpi = useCurrent (kpi (.positive)) figures.currentAssets
-            , liabilitiesKpi =
-                useCurrent (kpi (.negative)) figures.currentLiabilities
+            , netWorthKpi = kpi (.net) figures.currentNetWorth
+            , assetsKpi = kpi (.positive) figures.currentAssets
+            , liabilitiesKpi = kpi (.negative) figures.currentLiabilities
             , timeline = points
             , assetsBreakdown =
                 categoryBreakdown figures.assetsBreakdownPeriod figures.assetsBreakdownItems

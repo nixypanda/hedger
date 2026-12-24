@@ -246,7 +246,8 @@ master/detail layouts; `Page.Investments` keeps its own page wrapper.
 Default dashboard. Fetches `POST /api/v1/ledgers/{id}/net-worth/query`.
 
 - Net Worth, Assets, and Liabilities KPI cards with absolute/percentage changes
-  and sparkline trends.
+  and sparkline trends. They show the selected period, named in the card when it is not
+  the latest, and its change from the period before.
 - Performance chart (Net Investment vs Net Worth over time).
 - Monthly/yearly granularity toggle. A year is the ledger's fiscal year, which
   starts at its timeline point's `startDate`.

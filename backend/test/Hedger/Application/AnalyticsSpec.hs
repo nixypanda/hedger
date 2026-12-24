@@ -9,7 +9,7 @@ import Hedgehog (Gen, Property, annotateShow, cover, evalEither, forAll, propert
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup, withResource)
-import Test.Tasty.HUnit (Assertion, assertEqual, assertFailure, testCase)
+import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Application.Analytics (
@@ -26,6 +26,8 @@ import Hedger.Application.PageRequest (maximumPageLimit)
 import Hedger.Application.TransactionQuery (TransactionPageRequest (..))
 import Hedger.Application.Transactions (TransactionList (..), transactionList)
 import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.NetWorth (TimelinePoint (..))
+import Hedger.Domain.Period (atIndex, lastMaybe)
 import Hedger.TestHelpers (configuration, fixedToday, loadedStore)
 
 analyticsSpec :: TestTree
@@ -37,6 +39,7 @@ analyticsSpec =
                 "a query selects as many transactions on a dashboard as on the transactions page"
                 (queriesAgreeAcrossScreens environment)
             , testCase "a query that matches nothing has no periods" (nothingPosted environment)
+            , testCase "the cards show the selected period" (cardsShowSelection environment)
             ]
   where
     environmentFor store =
@@ -73,6 +76,29 @@ nothingPosted getEnvironment = do
         , let request =
                 analyticsRequest (Just "desc:nothing-has-this-name") granularity Nothing
         ]
+
+cardsShowSelection :: IO Env -> Assertion
+cardsShowSelection getEnvironment = do
+    environment <- getEnvironment
+    latest <-
+        requireRight
+            =<< runAppM environment (netWorth (analyticsRequest Nothing Monthly Nothing))
+    let points = latest.timeline
+    earlier <- maybe (assertFailure "no earlier period") pure (atIndex (length points - 2) points)
+    selected <-
+        requireRight
+            =<< runAppM
+                environment
+                (netWorth (analyticsRequest Nothing Monthly (Just earlier.period)))
+    assertEqual "latest" (Just latest.netWorthKpi.value) ((.net) <$> lastMaybe points)
+    assertEqual
+        "selected"
+        (earlier.net, earlier.positive, earlier.negative)
+        ( selected.netWorthKpi.value
+        , selected.assetsKpi.value
+        , selected.liabilitiesKpi.value
+        )
+    assertBool "the two differ" (selected.netWorthKpi.value /= latest.netWorthKpi.value)
 
 requireRight :: (Show problem) => Either problem value -> IO value
 requireRight = either (assertFailure . show) pure
