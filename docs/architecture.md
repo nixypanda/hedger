@@ -26,10 +26,10 @@ and reloads it automatically when the underlying files change.
 
 1. **Startup.** Each configured ledger gets a `SnapshotStore` that reads its root
    journal and every `include` via hledger-lib. Stores load independently.
-2. **Reload.** `JournalWatcher` watches the files that made up the last snapshot,
-   and after a failed load also the includes it refers to, and asks the store to
-   reload after a debounced filesystem event. `SIGHUP` reloads all stores. A failed reload keeps the last successful snapshot
-   and records the error.
+2. **Reload.** `JournalWatcher` watches the files that made up the last snapshot and
+   everything the journal's `include`s refer to or match, and asks the store to reload
+   after a debounced filesystem event. `SIGHUP` reloads all stores. A failed reload keeps
+   the last successful snapshot and records the error.
 3. **Requests.** Handlers read the current snapshot, run pure domain
    calculations, and respond. No request mutates shared state.
 4. **Live updates.** `GET /api/v1/ledgers/:id/events` streams revision events

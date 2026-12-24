@@ -30,6 +30,7 @@ journalWatcherSpec =
         , testCase "watches every file the journal includes" watchesIncludedFiles
         , testCase "reloads the snapshot when the root journal changes" reloadsOnChange
         , testCase "reloads the snapshot when an included file changes" reloadsOnIncludedChange
+        , testCase "follows the files that match an include pattern" followsPattern
         , testCase "loads a journal after its directory is created" loadsAfterDirectoryCreation
         , testCase
             "guardReloaderStep logs and swallows a synchronous exception"
@@ -90,6 +91,29 @@ reloadsOnIncludedChange =
             appendFile includedPath ("\n" <> thirdTransaction <> "\n")
             changed <- waitForRevisionChange store revisionBefore
             assertBool "the watcher should reload after an included file changes" changed
+
+followsPattern :: IO ()
+followsPattern =
+    withJournalDir "pattern" $ \dir -> do
+        let mainPath = dir </> "main.journal"
+            entries = dir </> "entries"
+            first = entries </> "first.journal"
+            renamed = entries </> "renamed.journal"
+        Directory.createDirectory entries
+        writeFile (entries </> "opening.journal") openingBalance
+        writeFile mainPath "include entries/*.journal\n"
+        store <- newSnapshotStore (Text.pack mainPath)
+        _ <- reloadSnapshot store
+        withJournalWatcher store $ do
+            waitForWatchInstall
+            writeFile first (secondTransaction <> "\n")
+            waitForTransactions store "a new file" 2
+            Directory.renameFile first (entries </> "renamed.txt")
+            waitForTransactions store "a file that no longer matches" 1
+            Directory.renameFile (entries </> "renamed.txt") renamed
+            waitForTransactions store "a file renamed to match" 2
+            Directory.removeFile renamed
+            waitForTransactions store "a deleted file" 1
 
 loadsAfterDirectoryCreation :: IO ()
 loadsAfterDirectoryCreation =
@@ -153,6 +177,15 @@ waitForRevisionChange store before = go (200 :: Int)
         current <- currentRevision store
         if current /= before
             then pure True
+            else threadDelay 50_000 >> go (remaining - 1)
+
+waitForTransactions :: SnapshotStore -> String -> Int -> IO ()
+waitForTransactions store change expected = go (200 :: Int)
+  where
+    go remaining = do
+        loaded <- maybe 0 (length . (.transactions)) <$> readCurrentSnapshot store
+        if loaded == expected || remaining == 0
+            then assertEqual change expected loaded
             else threadDelay 50_000 >> go (remaining - 1)
 
 withJournalDir :: String -> (FilePath -> IO a) -> IO a

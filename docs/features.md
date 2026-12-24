@@ -149,7 +149,7 @@ Hedger needs no feature beyond these at present.
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Authentication | Planned | Access control is currently delegated to the reverse proxy and deployment. |
-| Automatic journal reload via file watcher | Done | `fsnotify` watches the root journal and its includes, debounced; SIGHUP also reloads. |
+| Automatic journal reload via file watcher | Done | `fsnotify` watches the root journal, its includes, and new files that match an include pattern, debounced; SIGHUP also reloads. |
 | Live updates over Server-Sent Events | Done | Ledger-scoped event streams refresh connected clients after changes. |
 | Ledger selection | Done | Choose among ledgers configured for the same deployment and audience. |
 | Response caching for large journals | Planned | Tracked in issue [#17](https://github.com/nixypanda/hedger/issues/17); needed to keep very large journals interactive. |

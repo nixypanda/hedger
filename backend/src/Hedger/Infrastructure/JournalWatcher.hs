@@ -17,16 +17,16 @@ Four cases need care and are handled here:
     reconciled, so newly included files start being watched and removed ones
     stop.
 
-  * A load can fail because of an included file that no snapshot lists. While
-    the last load has failed, the watch set also covers every file and include
-    pattern the journal refers to, existing or not.
+  * A new file can match an @include@ pattern, and a load can fail because of an
+    included file that no snapshot lists. So the watch set also covers every file and
+    include pattern the journal refers to, existing or not.
 
   * A single save can emit several events. A short debounce coalesces a burst
     into one reload.
 
 @fsnotify@ watches directories, not individual files, so we watch each distinct
-parent directory and filter events down to the set of journal files (or, while a load
-is failing, files that match an include pattern). On macOS the number of watches is
+parent directory and filter events down to the journal files and the files that match
+an include pattern. On macOS the number of watches is
 bounded: it limits the event streams of a whole process, so one ledger spread over
 many directories would otherwise silence all of them.
 
@@ -54,6 +54,7 @@ import Control.Exception (
     fromException,
     throwIO,
     try,
+    uninterruptibleMask_,
  )
 import Control.Monad (void, when)
 import Data.Foldable (for_)
@@ -254,6 +255,10 @@ reloadMessage result =
         Left (JournalReadFailed problem) ->
             "Journal reload after a file change failed; keeping the previous snapshot: " <> problem
 
+{- | Stopping a watch waits for its event thread, and a stop cut short there leaves a
+watch whose next stop, on shutdown, never returns. So each stop and start is not to be
+interrupted. The rest is, since looking at a directory can hang.
+-}
 reconcileWatches :: WatchManager -> SnapshotStore -> WatchState -> IO () -> IO WatchCoverage
 reconcileWatches manager store ws requestReload = do
     sources <- watchedSources store
@@ -276,21 +281,23 @@ reconcileWatches manager store ws requestReload = do
             case scope of
                 DirectoryOnly -> watchDir
                 WholeTree -> watchTree
-    for_ (Map.toList toStop) $ \(target, stop) -> do
+    for_ (Map.toList toStop) $ \(target, stop) -> uninterruptibleMask_ $ do
         modifyIORef' ws.watchedDirs (Map.delete target)
         stop
     -- One directory that cannot be watched must not keep the others unwatched.
-    started <- for (Set.toList toStart) $ \target@(dir, scope) -> guarded $ do
-        stop <- start scope manager dir (const True) (handleEvent ws requestReload)
-        Watching <$ modifyIORef' ws.watchedDirs (Map.insert target stop)
-    -- The missing or broken file can be repaired between the failed reload and
-    -- watch installation. Recheck once after changing directories, so that the
-    -- repair cannot be lost. An unchanged failure needs the same directories,
-    -- so the recheck does not repeat.
+    started <- for (Set.toList toStart) $ \target@(dir, scope) ->
+        guarded . uninterruptibleMask_ $ do
+            stop <- start scope manager dir (const True) (handleEvent ws requestReload)
+            Watching <$ modifyIORef' ws.watchedDirs (Map.insert target stop)
+    -- Between the reload and watch installation, the missing or broken file can be
+    -- repaired and a new file can start to match a pattern. Recheck once after
+    -- changing directories, so that neither can be lost. The same sources need the
+    -- same directories, so the recheck does not repeat.
     when (not (Set.null toStart)) $ do
         failing <- isJust <$> readLastReloadError store
         rootExists <- Directory.doesFileExist (Text.unpack (snapshotJournalPath store))
-        when (failing && rootExists) requestReload
+        referenced <- watchedSources store
+        when (rootExists && (failing || referenced /= sources)) requestReload
     pure (if Incomplete `elem` started then Incomplete else Watching)
 
 {- | At most @limit@ watches covering these directories and trees. When there are
@@ -360,18 +367,17 @@ watchTargets :: SnapshotStore -> IO [FilePath]
 watchTargets store = Set.toList . (.files) <$> watchedSources store
 
 {- | The root path is always included so a journal that currently fails to parse
-is still watched and picked up once it parses again. A failed load may be
-repaired in an include the last usable snapshot never saw, so the journal is
-then also searched for the files it refers to.
+is still watched and picked up once it parses again. The snapshot lists only the
+files it was read from, so the journal is also searched for the files and patterns
+it refers to.
 -}
 watchedSources :: SnapshotStore -> IO JournalSources
 watchedSources store = do
     snapshot <- readCurrentSnapshot store
-    failing <- isJust <$> readLastReloadError store
     let root = Text.unpack (snapshotJournalPath store)
         included = maybe [] (fmap fst . (.jfiles) . (.journal)) snapshot
     loaded <- traverse canonicalize (root : included)
-    referenced <- if failing then journalSources root else pure mempty
+    referenced <- journalSources root
     pure (referenced <> mempty{files = Set.fromList loaded})
 
 {- | Resolve to a canonical path so event paths (which the OS reports resolved)

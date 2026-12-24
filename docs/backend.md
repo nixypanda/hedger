@@ -403,11 +403,13 @@ Thin use cases in `AppM`. No ledger calculations live here.
 
 The watcher listens for filesystem events (`fsnotify`: FSEvents on macOS,
 inotify on Linux) on every file that made up the current snapshot — the root
-journal plus any `include`s — and asks the store to reload when one changes. It
+journal plus any `include`s — and on every file that matches an `include` pattern, and
+asks the store to reload when one changes, appears or disappears. It
 is event-driven while the journal directories exist.
 
 - `fsnotify` watches directories, not files, so each distinct parent directory is
-  watched and events are filtered down to the exact journal-file set.
+  watched and events are filtered down to the journal files and patterns. Other files in
+  the same directory cause no reload.
 - On macOS a ledger uses at most 32 watches, because the event streams of the whole
   process are limited. Beyond that, directories are covered by watching a common
   parent recursively, but never the file-system root. A recursive glob is one
@@ -420,7 +422,7 @@ is event-driven while the journal directories exist.
 - A save that emits several events is coalesced by a 100 ms debounce.
 - After every reload the watch set is re-derived from the fresh snapshot, so new
   includes start being watched and removed ones stop.
-- A failed load has no snapshot to read the includes from. `JournalIncludes` then
+- A snapshot lists only the files it was read from. `JournalIncludes` therefore
   scans the `include` lines of the files that can be read, so that repairing or
   creating a missing include, its directory, or a file matching a glob triggers a
   reload.
