@@ -3,7 +3,6 @@ module Hedger.Application.TransactionQuerySpec (
 ) where
 
 import Data.List qualified as List
-import Data.Maybe (fromMaybe)
 import Data.Text qualified as Text
 import Data.Time (fromGregorian)
 import Hedgehog (Gen, Property, assert, failure, footnote, forAll, property, (===))
@@ -37,6 +36,7 @@ import Hedger.Domain.Snapshot qualified as Snapshot
 import Hedger.Domain.Transaction (newestFirst)
 import Hedger.Generators (genSnapshot, genTransactions)
 import Hedger.SyntheticTransactions (mkSnapshot)
+import Hedger.TestHelpers (lastEntryDay)
 
 transactionQuerySpec :: TestTree
 transactionQuerySpec =
@@ -77,6 +77,7 @@ matchesPayeeAndNote = do
         ( fmap
             (length . (.transactions))
             ( transactionPage
+                (lastEntryDay snapshot)
                 snapshot
                 TransactionPageRequest
                     { query = Just "payee:Corner"
@@ -91,6 +92,7 @@ matchesPayeeAndNote = do
         ( fmap
             (length . (.transactions))
             ( transactionPage
+                (lastEntryDay snapshot)
                 snapshot
                 TransactionPageRequest
                     { query = Just "note:Weekly"
@@ -103,6 +105,7 @@ matchesPayeeAndNote = do
 bindsCursorsCorrectly :: IO ()
 bindsCursorsCorrectly = do
     case transactionPage
+        (lastEntryDay syntheticSnapshot)
         syntheticSnapshot
         TransactionPageRequest
             { query = Just "date:thisyear"
@@ -120,6 +123,7 @@ bindsCursorsCorrectly = do
                         ( fmap
                             (length . (.transactions))
                             ( transactionPage
+                                (lastEntryDay syntheticSnapshot)
                                 syntheticSnapshot
                                 TransactionPageRequest
                                     { query = Just "date:thisyear"
@@ -132,6 +136,7 @@ bindsCursorsCorrectly = do
                         "should reject cursor for different query"
                         ( isInvalidCursor
                             ( transactionPage
+                                (lastEntryDay syntheticSnapshot)
                                 syntheticSnapshot
                                 TransactionPageRequest
                                     { query = Just "desc:Salary"
@@ -144,6 +149,7 @@ bindsCursorsCorrectly = do
                         "should reject cursor for different revision"
                         ( isInvalidCursor
                             ( transactionPage
+                                (lastEntryDay syntheticSnapshot)
                                 (Snapshot.mkSnapshot syntheticSnapshot.journal "md5:different")
                                 TransactionPageRequest
                                     { query = Just "date:thisyear"
@@ -156,6 +162,7 @@ bindsCursorsCorrectly = do
                         "should reject cursor for different date"
                         ( isInvalidCursor
                             ( transactionPage
+                                (fromGregorian 2025 4 2)
                                 ( mkSnapshot
                                     ( syntheticSnapshot.transactions
                                         <> [nulltransaction{Hledger.tdate = fromGregorian 2025 4 2}]
@@ -172,6 +179,7 @@ bindsCursorsCorrectly = do
                         "should reject tampered cursor"
                         ( isInvalidCursor
                             ( transactionPage
+                                (lastEntryDay syntheticSnapshot)
                                 syntheticSnapshot
                                 TransactionPageRequest
                                     { query = Just "date:thisyear"
@@ -196,6 +204,7 @@ collectPages snapshot limit cursor = do
     parsedLimit <- mkPageLimit limit
     page <-
         transactionPage
+            (lastEntryDay snapshot)
             snapshot
             TransactionPageRequest{query = Nothing, limit = parsedLimit, cursor}
     rest <- maybe (Right []) (collectPages snapshot limit . Just) page.nextCursor
@@ -250,7 +259,7 @@ queryFilterContainmentProperty :: Property
 queryFilterContainmentProperty = property $ do
     snapshot <- forAll genSnapshot
     rawQuery <- forAll genAccountQueryExpression
-    let reference = fromMaybe epoch snapshot.latestJournalDate
+    let reference = lastEntryDay snapshot
     parsedQuery <- case parseHledgerQuery reference rawQuery of
         Left parseError -> do
             footnote ("generated query: " <> show rawQuery)
@@ -269,6 +278,7 @@ queryFilterContainmentProperty = property $ do
     pageFor snapshot queryText =
         fmap (.transactions) $
             transactionPage
+                (lastEntryDay snapshot)
                 snapshot
                 TransactionPageRequest{query = queryText, limit = fullViewLimit, cursor = Nothing}
 
@@ -284,11 +294,12 @@ snapshot, ignoring order.
 emptyQueryIsFullViewProperty :: Property
 emptyQueryIsFullViewProperty = property $ do
     snapshot <- forAll genSnapshot
-    let reference = fromMaybe epoch snapshot.latestJournalDate
+    let reference = lastEntryDay snapshot
     parseHledgerQuery reference "" === Right HledgerQuery.Any
     page <-
         unwrapPage $
             transactionPage
+                (lastEntryDay snapshot)
                 snapshot
                 TransactionPageRequest{query = Just "", limit = fullViewLimit, cursor = Nothing}
     length page.transactions === length snapshot.transactions

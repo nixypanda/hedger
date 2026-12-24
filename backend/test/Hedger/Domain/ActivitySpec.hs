@@ -12,7 +12,17 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (Day, addDays, addGregorianMonthsClip, fromGregorian)
-import Hedgehog (Gen, Property, assert, failure, footnote, forAll, property, (===))
+import Hedgehog (
+    Gen,
+    Property,
+    assert,
+    evalEither,
+    failure,
+    footnote,
+    forAll,
+    property,
+    (===),
+ )
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup)
@@ -51,7 +61,9 @@ import Hedger.Domain.ActivityEvent (
     classifyTransactionFor,
  )
 import Hedger.Domain.ActivityEvent qualified as ActivityEvent
+import Hedger.Domain.Cashflow (CashflowFigures (..), TimelinePoint (..), computeCashflow)
 import Hedger.Domain.Period (
+    Cadence (..),
     MonthOfYear,
     ReportPeriod,
     mkMonthOfYear,
@@ -63,10 +75,19 @@ import Hedger.Domain.Period (
  )
 import Hedger.Domain.Snapshot (Snapshot (..))
 import Hedger.Domain.Transaction qualified as Transaction
-import Hedger.Generators (displayCommodity, formatYearMonth, genMonth, genSnapshot, genYear)
+import Hedger.Generators (
+    displayCommodity,
+    formatYearMonth,
+    genFiscalStart,
+    genMonth,
+    genPricedLedger,
+    genSnapshot,
+    genYear,
+    pricedSnapshot,
+ )
 import Hedger.Infrastructure.SnapshotStore (loadSnapshot)
 import Hedger.SyntheticTransactions (mkSnapshot)
-import Hedger.TestHelpers (sumQuantities)
+import Hedger.TestHelpers (lastEntryDay, sumQuantities)
 
 activitySpec :: TestTree
 activitySpec =
@@ -85,6 +106,10 @@ activitySpec =
             , testProperty "a month other than the fiscal start is rejected" fiscalYearMismatch
             , testProperty "a malformed YYYY-MM is rejected" fiscalYearMalformed
             ]
+        , testProperty "activity and cashflow agree on every month" activityAgreesWithCashflow
+        , testProperty
+            "activity and cashflow agree on every fiscal year"
+            yearlyActivityAgreesWithCashflow
         , testGroup
             "computeActivity direction breakdown"
             [ testCase "asset activity splits a day into acquire/rebalance/dispose" assetDirections
@@ -165,7 +190,7 @@ disposalGainIncome =
 cashTransfer :: Assertion
 cashTransfer = do
     let transfer = transactionOn [posting "assets:bank:a" (-70), posting "assets:bank:b" 70]
-    assertEqual "transfer label" ["asset_transfer"] (activityLabelsFor transfer)
+    assertEqual "transfer label" ["asset_transfer"] (labelsOf transfer)
     case activityFigures AssetActivity [transfer] of
         [bucket] -> do
             assertEqual "transfer counted once" 70 bucket.testTotal
@@ -173,10 +198,13 @@ cashTransfer = do
             assertEqual "one event" 1 bucket.testEventCount
         _ -> assertEqual "one asset bucket" 1 (length (activityFigures AssetActivity [transfer]))
 
+labelsOf :: Hledger.Transaction -> [Text]
+labelsOf transaction = activityLabelsFor (mkSnapshot [transaction]) transaction
+
 financedAcquisition :: Assertion
 financedAcquisition = do
     let purchase = transactionOn [posting "assets:equipment" 100, posting "liabilities:loan" (-100)]
-    assertEqual "both labels" ["asset_acquisition", "borrowing"] (activityLabelsFor purchase)
+    assertEqual "both labels" ["asset_acquisition", "borrowing"] (labelsOf purchase)
     assertEqual
         "acquired"
         [100]
@@ -194,7 +222,7 @@ multiFinancedAcquisition = do
                 , posting "assets:equity:two" 40
                 , posting "liabilities:loan" (-100)
                 ]
-    assertEqual "one label per kind" ["asset_acquisition", "borrowing"] (activityLabelsFor purchase)
+    assertEqual "one label per kind" ["asset_acquisition", "borrowing"] (labelsOf purchase)
     case activityFigures AssetActivity [purchase] of
         [bucket] -> do
             assertEqual "both acquisitions contribute" 100 bucket.testIncrease
@@ -245,7 +273,7 @@ checkMultiFundPurchase snapshot purchase = do
     assertEqual
         "one acquisition label"
         ["expense", "asset_acquisition"]
-        (activityLabelsFor purchase)
+        (activityLabelsFor snapshot purchase)
     let (events, missing, issues) = classifyTransactionFor AssetGroup snapshot "INR" purchase
         accounts =
             [ assetAccountName account
@@ -260,6 +288,7 @@ checkMultiFundPurchase snapshot purchase = do
             case ( computeActivity
                     snapshot
                     [purchase]
+                    (lastEntryDay snapshot)
                     "INR"
                     AssetActivity
                     MonthActivity
@@ -283,7 +312,7 @@ refinancing = do
                 , posting "liabilities:new" (-100)
                 , posting "assets:cash" 20
                 ]
-    assertEqual "refinance label" ["refinancing"] (activityLabelsFor refinance)
+    assertEqual "refinance label" ["refinancing"] (labelsOf refinance)
     case activityFigures LiabilityActivity [refinance] of
         [bucket] -> do
             assertEqual "borrowed leg" 100 bucket.testIncrease
@@ -298,7 +327,7 @@ refinancing = do
 debtForgiveness :: Assertion
 debtForgiveness = do
     let forgiven = transactionOn [posting "liabilities:loan" 20, posting "income:forgiven" (-20)]
-    assertEqual "both labels" ["income", "debt_forgiveness"] (activityLabelsFor forgiven)
+    assertEqual "both labels" ["income", "debt_forgiveness"] (labelsOf forgiven)
     assertEqual
         "forgiven principal"
         [20]
@@ -311,7 +340,7 @@ debtForgiveness = do
 cardRefund :: Assertion
 cardRefund = do
     let refund = transactionOn [posting "liabilities:card" 25, posting "expenses:food" (-25)]
-    assertEqual "both labels" ["expense_reversal", "borrowing_reversal"] (activityLabelsFor refund)
+    assertEqual "both labels" ["expense_reversal", "borrowing_reversal"] (labelsOf refund)
     assertEqual
         "debt reversal"
         [25]
@@ -340,7 +369,7 @@ zeroNetReversal = do
 openingExcluded :: Assertion
 openingExcluded = do
     let opening = transactionOn [posting "assets:cash" 100, posting "equity:opening" (-100)]
-    assertEqual "no activity labels" [] (activityLabelsFor opening)
+    assertEqual "no activity labels" [] (labelsOf opening)
     assertEqual "no asset buckets" 0 (length (activityFigures AssetActivity [opening]))
 
 unpricedTransfer :: Assertion
@@ -359,6 +388,7 @@ unpricedTransfer = do
                     computeActivity
                         snapshot
                         [transfer]
+                        (lastEntryDay snapshot)
                         "R"
                         AssetActivity
                         MonthActivity
@@ -385,6 +415,7 @@ ambiguousTransfer = do
                     computeActivity
                         snapshot
                         [transfer]
+                        (lastEntryDay snapshot)
                         "R"
                         AssetActivity
                         MonthActivity
@@ -398,11 +429,14 @@ ambiguousTransfer = do
 donationWithFees :: Assertion
 donationWithFees =
     withDonation "Donation with fees" $ \snapshot donation -> do
-        assertEqual "both effects" ["expense", "asset_disposal"] (activityLabelsFor donation)
+        assertEqual
+            "both effects"
+            ["expense", "asset_disposal"]
+            (activityLabelsFor snapshot donation)
         assertEqual
             "main classification"
             Transaction.TransactionExpense
-            (Transaction.classificationFor donation)
+            (Transaction.classificationFor snapshot donation)
         assertEqual
             "land disposed at the donation-date price"
             ([("assets:property:realestate:land", 770000)], Set.empty, Set.empty)
@@ -625,6 +659,7 @@ activityFigures kind transactions =
                 ( computeActivity
                     (mkSnapshot transactions)
                     transactions
+                    (lastEntryDay (mkSnapshot transactions))
                     "R"
                     kind
                     MonthActivity
@@ -634,11 +669,6 @@ activityFigures kind transactions =
 
 summariseDirection :: (ActivityDirection, [BreakdownItem]) -> (ActivityDirection, [(Text, Decimal)])
 summariseDirection (direction, items) = (direction, [(item.account, item.quantity) | item <- items])
-
-genFiscalStart :: Gen MonthOfYear
-genFiscalStart = do
-    month <- Gen.integral (Range.linear 1 12)
-    pure (validMonth month)
 
 validMonth :: Int -> MonthOfYear
 validMonth month = maybe (error "expected a valid calendar month") id (mkMonthOfYear month)
@@ -811,7 +841,7 @@ validEvent event =
     positiveFlow = \case
         ActivityEvent.Posted amount -> positive amount
         ActivityEvent.Reversed amount -> positive amount
-    group label = (== label) . Account.accountLabel . Account.accountInfo
+    group label = (== label) . Account.atDepth Depth1
     assetAccount = group "assets" . ActivityEvent.assetAccountName
     liabilityAccount = group "liabilities" . ActivityEvent.liabilityAccountName
 
@@ -819,13 +849,13 @@ postingConservation :: Property
 postingConservation =
     property $ do
         snapshot <- forAll genActivitySnapshot
-        let transactions = filter (not . Transaction.isOpening) snapshot.transactions
+        let transactions = filter (not . Transaction.isOpening snapshot) snapshot.transactions
             events = concatMap (valuedEventsFor snapshot) transactions
             postingsFor label =
                 [ amount.aquantity
                 | tx <- transactions
                 , entry <- tx.tpostings
-                , Account.accountLabel (Account.accountInfo entry.paccount) == label
+                , Account.atDepth Depth1 entry.paccount == label
                 , amount <- HledgerAmount.amountsRaw entry.pamount
                 ]
         sum (fmap incomeChange events) === negate (sum (postingsFor "income"))
@@ -876,6 +906,7 @@ distinctBucketTransactions =
                         ( computeActivity
                             snapshot
                             snapshot.transactions
+                            (lastEntryDay snapshot)
                             displayCommodity
                             kind
                             MonthActivity
@@ -964,9 +995,62 @@ activityFiguresFor snapshot kind period depth =
         ( computeActivity
             snapshot
             snapshot.transactions
+            (lastEntryDay snapshot)
             displayCommodity
             kind
             MonthActivity
             depth
             period
         ).buckets
+
+activityAgreesWithCashflow :: Property
+activityAgreesWithCashflow =
+    property $ do
+        snapshot <- uncurry pricedSnapshot <$> forAll genPricedLedger
+        for_ (cashflowBy EveryMonth snapshot).timeline $ \point -> do
+            period <- evalEither (parseActivityPeriod january MonthActivity point.period)
+            flowsIn MonthActivity period snapshot === (point.positive, point.negative)
+
+yearlyActivityAgreesWithCashflow :: Property
+yearlyActivityAgreesWithCashflow =
+    property $ do
+        snapshot <- uncurry pricedSnapshot <$> forAll genPricedLedger
+        fiscalStart <- forAll genFiscalStart
+        for_ (cashflowBy (EveryFiscalYear fiscalStart) snapshot).timeline $ \point -> do
+            period <-
+                evalEither $
+                    parseActivityPeriod fiscalStart FiscalYearActivity (monthKey point.startDate)
+            flowsIn FiscalYearActivity period snapshot === (point.positive, point.negative)
+
+cashflowBy :: Cadence -> Snapshot -> CashflowFigures
+cashflowBy cadence snapshot =
+    computeCashflow
+        snapshot
+        snapshot.transactions
+        (lastEntryDay snapshot)
+        cadence
+        displayCommodity
+        Nothing
+        Nothing
+        Depth1
+        Depth1
+
+-- | Income and expenses as the activity report totals them.
+flowsIn :: ActivityRange -> ReportPeriod -> Snapshot -> (Decimal, Decimal)
+flowsIn range period snapshot = (total IncomeActivity, total ExpenseActivity)
+  where
+    total kind =
+        case (figures kind).buckets of
+            IncomeBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
+            ExpenseBuckets buckets -> sum [bucket.posted - bucket.reversed | bucket <- buckets]
+            _ -> 0
+    figures kind =
+        computeActivity
+            snapshot
+            snapshot.transactions
+            (lastEntryDay snapshot)
+            displayCommodity
+            kind
+            range
+            Depth1
+            period

@@ -26,12 +26,13 @@ import Api.Client as Api
 import Api.Error as ApiError exposing (ApiError)
 import Api.Register exposing (Entry, Response, Value)
 import Data.Completeness exposing (Completeness(..))
-import Data.Date as Date
+import Data.Date as Date exposing (Date)
 import Data.Decimal as Decimal
 import Data.Formatting as Formatting
 import Data.Freshness as Freshness exposing (Freshness)
 import Data.Paginated as Paginated exposing (Paginated)
 import Data.Quantity as Quantity exposing (Quantity)
+import Data.Successor as Successor
 import Element exposing (Element)
 import Element.Background as Background
 import Element.Border as Border
@@ -255,7 +256,12 @@ beginLoading account (Model data) =
         { data
             | paginated = nextPaginated
             , account = account
-            , selection = NoSelection
+            , selection =
+                if Paginated.appliedCriteria data.paginated == Just criteria then
+                    data.selection
+
+                else
+                    NoSelection
         }
     , request
     )
@@ -272,11 +278,85 @@ beginLoadingMore (Model data) =
 
 receive : Request -> Result ApiError Response -> Model -> Model
 receive request result (Model data) =
+    let
+        paginated =
+            Paginated.receive config request result data.paginated
+
+        selection =
+            case ( data.selection, Paginated.currentPage paginated ) of
+                ( Selected entry, Just page ) ->
+                    refreshedEntry
+                        (Paginated.currentPage data.paginated
+                            |> Maybe.map .entries
+                            |> Maybe.withDefault []
+                        )
+                        page
+                        entry
+                        |> Maybe.map Selected
+                        |> Maybe.withDefault NoSelection
+
+                _ ->
+                    data.selection
+    in
     Model
         { data
-            | paginated = Paginated.receive config request result data.paginated
+            | paginated = paginated
+            , selection = selection
             , loadMoreBlockedAttempts = 0
         }
+
+
+{-| A reload brings back only the first page, oldest entries first. A later entry
+may well still exist, so it stays open as it was.
+-}
+refreshedEntry : List Entry -> Response -> Entry -> Maybe Entry
+refreshedEntry before page entry =
+    let
+        beyondPage =
+            page.nextCursor
+                /= Nothing
+                && (page.entries
+                        |> List.map (.date >> Date.toString)
+                        |> List.maximum
+                        |> Maybe.map (\latest -> Date.toString entry.date >= latest)
+                        |> Maybe.withDefault False
+                   )
+
+        successor =
+            Successor.find
+                { identity =
+                    \{ date, description, account, amount } ->
+                        { date = date
+                        , description = description
+                        , account = account
+                        , amount = amount.raw
+                        }
+                , traits =
+                    \{ date, description, account, amount } ->
+                        [ Date.toString date
+                        , description
+                        , account
+                            :: List.concatMap
+                                (\{ quantity, commodity } ->
+                                    [ Decimal.toString quantity, commodity ]
+                                )
+                                amount.raw
+                            |> String.join "\n"
+                        ]
+                }
+                { before = before, after = page.entries }
+                entry
+    in
+    case successor of
+        Just found ->
+            Just found
+
+        Nothing ->
+            if beyondPage then
+                Just entry
+
+            else
+                Nothing
 
 
 currentFilters : ModelData -> Filters
@@ -607,7 +687,11 @@ registerContent theme compact viewportHeight model response =
             listRegion viewportHeight (registerEmptyState theme compact)
 
           else
-            registerRows theme compact model response.displayCommodity response.entries
+            registerRows theme
+                compact
+                response.metadata.asOf
+                response.displayCommodity
+                response.entries
         , paging theme model response
         ]
 
@@ -889,17 +973,17 @@ pagingSkeleton theme =
         )
 
 
-registerRows : Theme -> Bool -> Model -> String -> List Entry -> Element Msg
-registerRows theme compact model commodity entries =
+registerRows : Theme -> Bool -> Maybe Date -> String -> List Entry -> Element Msg
+registerRows theme compact asOf commodity entries =
     Element.column [ Element.width Element.fill, Element.spacing Tokens.space12 ]
         (List.map
-            (monthSection theme compact model commodity)
+            (monthSection theme compact asOf commodity)
             (TimeExtra.groupByKey (Date.toString << .date) entries)
         )
 
 
-monthSection : Theme -> Bool -> Model -> String -> ( String, List Entry ) -> Element Msg
-monthSection theme compact model commodity ( month, entries ) =
+monthSection : Theme -> Bool -> Maybe Date -> String -> ( String, List Entry ) -> Element Msg
+monthSection theme compact asOf commodity ( month, entries ) =
     Element.column [ Element.width Element.fill, Element.spacing Tokens.space4 ]
         (Element.el
             [ Element.paddingEach
@@ -910,12 +994,12 @@ monthSection theme compact model commodity ( month, entries ) =
                 }
             ]
             (Typography.subsectionTitle theme month)
-            :: List.map (entryRow theme compact model commodity) entries
+            :: List.map (entryRow theme compact asOf commodity) entries
         )
 
 
-entryRow : Theme -> Bool -> Model -> String -> Entry -> Element Msg
-entryRow theme compact model commodity entry =
+entryRow : Theme -> Bool -> Maybe Date -> String -> Entry -> Element Msg
+entryRow theme compact asOf commodity entry =
     let
         amount =
             valueDisplay
@@ -929,7 +1013,18 @@ entryRow theme compact model commodity entry =
             valueDisplay theme commodity False theme.textPrimary entry.balance
 
         description =
-            Common.truncatedText entry.description
+            Element.row
+                [ Element.width Element.fill
+                , Element.spacing Tokens.space8
+                , Common.minWidthZero
+                ]
+                [ Common.truncatedText entry.description
+                , if isUpcoming asOf entry then
+                    Chip.statusBadge theme Chip.StatusNeutral "Upcoming"
+
+                  else
+                    Element.none
+                ]
 
         account =
             Common.truncatedText entry.account
@@ -1045,6 +1140,16 @@ entryRow theme compact model commodity entry =
         rowContent
 
 
+{-| The balance beside such an entry is what the account will hold once it is
+posted, not what it holds now.
+-}
+isUpcoming : Maybe Date -> Entry -> Bool
+isUpcoming asOf entry =
+    asOf
+        |> Maybe.map (\day -> Date.toString entry.date > Date.toString day)
+        |> Maybe.withDefault False
+
+
 labeledValue : Theme -> String -> Element msg -> Element msg
 labeledValue theme label valueEl =
     Element.row
@@ -1139,7 +1244,14 @@ fullDisplayValue commodity value =
     value.display
         |> List.filter (\amount -> amount.commodity == commodity)
         |> List.head
-        |> Maybe.map Formatting.formatFullBalance
+        |> Maybe.map
+            (\amount ->
+                if List.member amount value.raw then
+                    Formatting.formatFullBalance amount
+
+                else
+                    Formatting.formatRoundedBalance amount
+            )
         |> Maybe.withDefault "—"
 
 

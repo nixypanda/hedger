@@ -49,7 +49,11 @@ the level of what the user wants, not how it is implemented.
 - As an investor, I want to drill into an account and its children, so that I
   can find what is driving a result.
 - As an investor, I want performance split into attributed income, realised
-  gain, and unrealised gain, so that I understand where it came from.
+  gain, unrealised gain, and fees, so that I understand where it came from.
+- As an investor, I want the money I put in and the income that stayed invested
+  shown separately, so that the figures add up.
+- As an investor, I want sold holdings to keep their past gains and income, so
+  that totals do not change when I sell.
 - As an investor, I want warnings for missing prices, costs, or performance
   mappings, so that I know why a number is partial.
 
@@ -111,13 +115,36 @@ Every screen distinguishes the same states:
 | Fresh | Data is from the current journal revision. |
 | Refreshing | Data is from a previous revision; a refresh is in progress. |
 | Stale | Data is from a previous revision; no refresh is in progress. |
-| Partial | Some amounts could not be converted to the display commodity. |
+| Partial | Some amounts could not be converted to the display commodity; the rest is shown. |
 | Unavailable | No data could be converted; charts are hidden. |
 | Empty | A successful fetch returned no data. |
 | Failed | The request failed; an error is shown. |
 
 The frontend keeps stale content visible during a refresh instead of replacing
 it with a loading spinner.
+
+## Dates and years
+
+Figures describe the ledger up to today: the latest posting or market price that is
+not in the future. Entries dated later count in no figure and no chart. They are
+listed among the transactions and in the account register, where they are marked
+"Upcoming" and their balance is what the account will hold once they are posted.
+
+Yearly figures cover the ledger's fiscal year on every screen. A year is called
+`2024-25`, or `2024` when it starts in January, and "to date" while it is not over.
+
+## Account types
+
+Hedger uses hledger's account types and guesses nothing else from names. hledger
+recognises cash in accounts such as `assets:bank`, `assets:cash`,
+`assets:checking`, `assets:current`, and `assets:savings`. Declare any other cash
+account, for example a wallet, or Hedger treats it as an investment:
+
+```journal
+account assets:wallet  ; type: C
+```
+
+Subaccounts inherit the declaration.
 
 ## Roadmap
 
@@ -126,7 +153,7 @@ Hedger needs no feature beyond these at present.
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Authentication | Planned | Access control is currently delegated to the reverse proxy and deployment. |
-| Automatic journal reload via file watcher | Done | `fsnotify` watches the root journal and its includes, debounced; SIGHUP also reloads. |
+| Automatic journal reload via file watcher | Done | `fsnotify` watches the root journal, its includes, and new files that match an include pattern, debounced; SIGHUP also reloads. |
 | Live updates over Server-Sent Events | Done | Ledger-scoped event streams refresh connected clients after changes. |
 | Ledger selection | Done | Choose among ledgers configured for the same deployment and audience. |
 | Response caching for large journals | Planned | Tracked in issue [#17](https://github.com/nixypanda/hedger/issues/17); needed to keep very large journals interactive. |

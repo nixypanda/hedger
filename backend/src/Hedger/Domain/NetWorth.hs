@@ -1,6 +1,5 @@
 {- | Net worth: the balance-sheet position (assets − liabilities) as a valued
-stock, its trajectory over time, and its return decomposition (contributions
-versus revaluation).
+stock, its trajectory over time, and how much of it was put in rather than gained.
 -}
 module Hedger.Domain.NetWorth (
     TimelinePoint (..),
@@ -12,6 +11,7 @@ module Hedger.Domain.NetWorth (
 
 import Data.Decimal (Decimal)
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -20,11 +20,10 @@ import Data.Time (Day)
 
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Domain.Account (DisplayDepth (..))
-import Hedger.Domain.Internal.NetWorth (assetLiabilityPeriodicReport, gainPeriodicReport)
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
+import Hedger.Domain.Internal.NetWorth (assetLiabilityPeriodicReport, netInvestmentByDay)
 import Hedger.Domain.Internal.PeriodReport (
     BreakdownItem (..),
-    ReportSide,
     TimelinePoint (..),
     breakdownItemsFor,
     periodsWithData,
@@ -33,16 +32,23 @@ import Hedger.Domain.Internal.PeriodReport (
     reportSide,
     reportTotals,
     selectedPeriod,
-    wholeReport,
+ )
+import Hedger.Domain.Internal.Worth (
+    Unknown (Unpriced),
+    Worth,
+    knownWorth,
+    mkValuer,
+    unknownsIn,
  )
 import Hedger.Domain.Period (
-    Granularity,
+    Cadence,
     ReportPeriod,
     lastMaybe,
+    reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot, postedThrough, throughDay)
 import Hedger.Domain.Valuation (
     Conversion (..),
     complete,
@@ -60,7 +66,7 @@ data PerformancePoint = PerformancePoint
     }
 
 data NetWorthFigures = NetWorthFigures
-    { timeline :: [TimelinePoint Decimal]
+    { timeline :: [TimelinePoint]
     , performance :: [PerformancePoint]
     , incompletePeriods :: Int
     , selectedKey :: Maybe Text
@@ -77,7 +83,8 @@ data NetWorthFigures = NetWorthFigures
 computeNetWorth ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     Maybe Text ->
     Maybe Text ->
@@ -87,7 +94,8 @@ computeNetWorth ::
 computeNetWorth
     snapshot
     matched
-    granularity
+    asOfDay
+    cadence
     commodity
     positiveReq
     negativeReq
@@ -110,21 +118,24 @@ computeNetWorth
             , missing = historyMissing <> performanceMissing <> currentMissing
             }
       where
-        combinedReport = assetLiabilityPeriodicReport snapshot matched granularity commodity
-        assetSide = reportSide snapshot.journal [Hledger.Asset, Hledger.Cash] combinedReport
-        liabilitySide = reportSide snapshot.journal [Hledger.Liability] combinedReport
-        -- CalcGain is a different balance calculation, so it cannot share the report above.
-        gainSide = wholeReport (gainPeriodicReport snapshot matched granularity commodity)
-        reportPeriods = reportPeriodsFrom granularity combinedReport
-        dataPeriods = periodsWithData granularity matched reportPeriods
+        posted = postedThrough asOfDay matched
+        combinedReport = assetLiabilityPeriodicReport snapshot posted asOfDay cadence commodity
+        assetSide = reportSide snapshot [Hledger.Asset, Hledger.Cash] combinedReport
+        liabilitySide = reportSide snapshot [Hledger.Liability] combinedReport
+        netInvestments =
+            netInvestmentByDay snapshot (mkValuer (throughDay asOfDay snapshot) commodity) matched
+        netInvestmentOn day = maybe mempty snd (Map.lookupLE (min asOfDay day) netInvestments)
+        reportPeriods = reportPeriodsFrom cadence combinedReport
+        dataPeriods = periodsWithData snapshot cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         assetTotals = reportTotals commodity assetSide
-        liabilityTotals = fmap (fmap abs) (reportTotals commodity liabilitySide)
+        liabilityTotals = fmap (fmap negate) (reportTotals commodity liabilitySide)
         allPoints = zipWith3 netWorthPointFrom reportPeriods assetTotals liabilityTotals
         points = filter ((`Set.member` dataPeriodKeys) . (.period)) allPoints
         assetsBreakdown =
             breakdownItemsFor
                 id
+                (negligibleIn snapshot commodity)
                 commodity
                 positiveDepth
                 (selectedPeriod positiveReq dataPeriods)
@@ -133,23 +144,19 @@ computeNetWorth
         liabilitiesBreakdown =
             breakdownItemsFor
                 negate
+                (negligibleIn snapshot commodity)
                 commodity
                 negativeDepth
                 (selectedPeriod negativeReq dataPeriods)
                 reportPeriods
                 liabilitySide
         performanceResults =
-            filter
-                (maybe False ((`Set.member` dataPeriodKeys) . (.period)) . conversionValue)
-                ( performanceFrom
-                    commodity
-                    reportPeriods
-                    allPoints
-                    assetTotals
-                    liabilityTotals
-                    gainSide
-                )
-        performanceMissing = reportMissing commodity gainSide
+            [ result
+            | (period, result) <-
+                zip reportPeriods (performanceFrom reportPeriods allPoints netInvestmentOn)
+            , reportPeriodKey period `Set.member` dataPeriodKeys
+            ]
+        performanceMissing = Set.unions (fmap conversionMissing performanceResults)
         historyMissing = reportMissing commodity assetSide <> reportMissing commodity liabilitySide
         assetsCurrent = strictLatest assetTotals
         liabilitiesCurrent = strictLatest liabilityTotals
@@ -157,11 +164,10 @@ computeNetWorth
 
 {- | The KPI value of a periodic column series.
 
-The report journal drops price directives after the latest journal date, so
-@AtEnd@ of the final interval resolves the same price as @AtDate@ of that date;
-the final column is already the latest balance. What separates it from a KPI is
-only the completeness rule: a KPI is withheld unless every commodity converted,
-whereas the timeline reports a partial sum alongside its missing set.
+The last period contains the as-of day and the report journal holds nothing after
+it, so the final column is already the current balance. What separates it from a
+KPI is only the completeness rule: a KPI is withheld unless every commodity
+converted, whereas the timeline reports a partial sum alongside its missing set.
 -}
 strictLatest :: [Conversion Decimal] -> Conversion Decimal
 strictLatest = maybe (complete 0) requireComplete . lastMaybe
@@ -170,7 +176,7 @@ netWorthPointFrom ::
     ReportPeriod ->
     Conversion Decimal ->
     Conversion Decimal ->
-    TimelinePoint Decimal
+    TimelinePoint
 netWorthPointFrom period assetsResult liabilitiesResult =
     let assets = fromMaybe 0 (conversionValue assetsResult)
         liabilities = fromMaybe 0 (conversionValue liabilitiesResult)
@@ -184,35 +190,27 @@ netWorthPointFrom period assetsResult liabilitiesResult =
             }
 
 performanceFrom ::
-    Text ->
     [ReportPeriod] ->
-    [TimelinePoint Decimal] ->
-    [Conversion Decimal] ->
-    [Conversion Decimal] ->
-    ReportSide ->
+    [TimelinePoint] ->
+    (Day -> Worth) ->
     [Conversion PerformancePoint]
-performanceFrom commodity periods netWorthPoints assetResults liabilityResults gainSide =
-    zipWith3
-        toPerformance
-        periods
-        netWorthPoints
-        (zip3 assetResults liabilityResults (reportTotals commodity gainSide))
+performanceFrom periods netWorthPoints netInvestmentOn =
+    zipWith toPerformance periods netWorthPoints
   where
-    toPerformance period worthPoint (assetResult, liabilityResult, gainResult) =
-        let missing =
-                conversionMissing assetResult
-                    <> conversionMissing liabilityResult
-                    <> conversionMissing gainResult
-            point = do
-                gain <- conversionValue gainResult
-                pure
+    toPerformance period worthPoint =
+        case (NonEmpty.nonEmpty (Set.toList missing), knownWorth invested) of
+            (Nothing, Just netInvestment) ->
+                Converted
                     PerformancePoint
                         { period = reportPeriodKey period
                         , startDate = reportPeriodStart period
-                        , netInvestment = worthPoint.net - gain
+                        , netInvestment
                         , netWorth = worthPoint.net
-                        , gainLoss = gain
+                        , gainLoss = worthPoint.net - netInvestment
                         }
-         in case NonEmpty.nonEmpty (Set.toList missing) of
-                Just uncoverted -> Unconverted uncoverted
-                Nothing -> maybe NotApplicable Converted point
+            (Just unconverted, _) -> Unconverted unconverted
+            (Nothing, Nothing) -> NotApplicable
+      where
+        invested = netInvestmentOn (reportPeriodEnd period)
+        missing = worthPoint.missing <> Set.fromList (unpricedIn invested)
+    unpricedIn invested = [commodity | Unpriced commodity _ <- Set.toList (unknownsIn invested)]

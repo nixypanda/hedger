@@ -3,19 +3,16 @@ the line-item value objects used by the net-worth and cashflow calculations.
 -}
 module Hedger.Domain.Internal.PeriodReport (
     TimelinePoint (..),
-    Magnitude,
-    magnitude,
-    magnitudeValue,
     BreakdownItem (..),
     ReportSide (..),
     periodicBalanceReport,
     wholeReport,
     reportSide,
-    reportWindow,
     reportPeriodsFrom,
     periodsWithData,
     reportTotals,
     reportMissing,
+    periodsMissing,
     selectedPeriod,
     breakdownItemsFor,
 ) where
@@ -30,7 +27,7 @@ import Data.Text (Text)
 import Data.Time (Day, addDays)
 
 import Hledger.Data.Amount qualified as HledgerAmount
-import Hledger.Data.Journal qualified as HledgerJournal
+import Hledger.Data.Dates qualified as HledgerDates
 import Hledger.Data.Period qualified as HledgerPeriod
 import Hledger.Data.Types qualified as Hledger
 import Hledger.Data.Valuation qualified as HledgerValuation
@@ -41,47 +38,46 @@ import Hledger.Reports.ReportTypes qualified as HledgerReportTypes
 
 import Hedger.Domain.Account (DisplayDepth (..), atDepth, displayDepthValue)
 import Hedger.Domain.Period (
-    Granularity (..),
+    Cadence (..),
     ReportPeriod,
     atIndex,
-    epoch,
     lastMaybe,
-    monthKey,
-    periodsFromDateSpan,
-    periodsFromReport,
+    periodContaining,
+    periodsBetween,
+    reportInterval,
     reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
     takeLast,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (
+    Snapshot (..),
+    accountTypeOf,
+    postedOn,
+    postedThrough,
+    postingDays,
+    throughDay,
+ )
 import Hedger.Domain.Valuation (
     Conversion (..),
     conversionFromMixed,
     conversionValue,
+    exchangedValue,
     missingCommodities,
  )
 
-data TimelinePoint side = TimelinePoint
+{- | One period of a two-sided report. Each side is signed in its own normal
+direction, so a net refund or a liability in credit is negative and
+@positive - negative == net@ always holds.
+-}
+data TimelinePoint = TimelinePoint
     { period :: Text
     , startDate :: Day
-    , positive :: side
-    , negative :: side
+    , positive :: Decimal
+    , negative :: Decimal
     , net :: Decimal
     , missing :: Set Text
     }
-
-{- | A non-negative amount, used for the cashflow timeline's two sides. The
-constructor is not exported.
--}
-newtype Magnitude = Magnitude Decimal
-    deriving stock (Eq, Ord, Show)
-
-magnitude :: Decimal -> Magnitude
-magnitude = Magnitude . abs
-
-magnitudeValue :: Magnitude -> Decimal
-magnitudeValue (Magnitude value) = value
 
 data BreakdownItem = BreakdownItem
     { account :: Text
@@ -109,11 +105,11 @@ exact at any depth. The consolidated report is nonetheless built unclipped: a
 clipped name spanning both sides could not be attributed to either.
 -}
 reportSide ::
-    Hledger.Journal ->
+    Snapshot ->
     [Hledger.AccountType] ->
     HledgerMultiBalance.MultiBalanceReport ->
     ReportSide
-reportSide journal accountTypes report =
+reportSide snapshot accountTypes report =
     ReportSide{columns = columnSums (length report.prDates) kept, rows = kept}
   where
     kept = filter matchesType report.prRows
@@ -121,7 +117,7 @@ reportSide journal accountTypes report =
         maybe
             False
             (`elem` accountTypes)
-            (HledgerJournal.journalAccountType journal row.prrName.displayFull)
+            (accountTypeOf snapshot row.prrName.displayFull)
 
 columnSums :: Int -> [HledgerMultiBalance.MultiBalanceReportRow] -> [Hledger.MixedAmount]
 columnSums columnCount =
@@ -131,7 +127,9 @@ columnSums columnCount =
 periodicBalanceReport ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    -- | Later postings and prices are left out.
+    Day ->
+    Cadence ->
     Text ->
     [Hledger.AccountType] ->
     HledgerReportOptions.BalanceCalculation ->
@@ -142,23 +140,50 @@ periodicBalanceReport ::
 periodicBalanceReport
     snapshot
     transactions
-    granularity
+    asOfDay
+    cadence
     commodity
     accountTypes
     calculation
     accumulation
     depth =
-        HledgerMultiBalance.multiBalanceReport reportSpec filteredJournal
+        HledgerMultiBalance.multiBalanceReport reportSpec reportedJournal
       where
-        (reportPeriod, reportInterval) = reportWindow granularity filteredJournal windowSpec
-        valuation =
+        current = throughDay asOfDay snapshot
+        posted = postedThrough asOfDay transactions
+        reportPeriod = reportWindow snapshot cadence asOfDay posted
+        -- A flow is worth what was exchanged at the time, a balance its market
+        -- value. hledger values flows either at cost or at market, without a
+        -- fallback, so flows are valued before they reach the report.
+        (valuation, reportedTransactions) =
             case accumulation of
-                HledgerReportOptions.PerPeriod -> HledgerValuation.AtThen (Just commodity)
-                HledgerReportOptions.Cumulative -> HledgerValuation.AtEnd (Just commodity)
-                HledgerReportOptions.Historical -> HledgerValuation.AtEnd (Just commodity)
+                HledgerReportOptions.PerPeriod ->
+                    ( Nothing
+                    , filter
+                        (not . null . (.tpostings))
+                        (fmap atExchangedValue posted)
+                    )
+                HledgerReportOptions.Cumulative ->
+                    (Just (HledgerValuation.AtEnd (Just commodity)), posted)
+                HledgerReportOptions.Historical ->
+                    (Just (HledgerValuation.AtEnd (Just commodity)), posted)
+        exchanged = exchangedValue current commodity
+        -- Leaving out the other accounts, which the report would drop anyway,
+        -- avoids copying the whole journal.
+        atExchangedValue transaction =
+            transaction
+                { Hledger.tpostings =
+                    [ posting
+                        { Hledger.pamount =
+                            exchanged (postedOn transaction posting) posting.pamount
+                        }
+                    | posting <- transaction.tpostings
+                    , maybe False (`elem` accountTypes) (accountTypeOf snapshot posting.paccount)
+                    ]
+                }
         baseReportOptions =
             HledgerReportOptions.defreportopts
-                { HledgerReportOptions.interval_ = reportInterval
+                { HledgerReportOptions.interval_ = reportInterval cadence
                 , HledgerReportOptions.depth_ = Hledger.DepthSpec (displayDepthValue <$> depth) []
                 , HledgerReportOptions.empty_ = True
                 , HledgerReportOptions.balancecalc_ = calculation
@@ -168,95 +193,88 @@ periodicBalanceReport
         reportOptions =
             baseReportOptions
                 { HledgerReportOptions.period_ = reportPeriod
-                , HledgerReportOptions.value_ = Just valuation
+                , HledgerReportOptions.value_ = valuation
+                , HledgerReportOptions.conversionop_ =
+                    Just HledgerValuation.NoConversionOp
                 }
-        windowSpec =
-            HledgerReportOptions.defreportspec
-                { HledgerReportOptions._rsReportOpts = baseReportOptions
-                , HledgerReportOptions._rsDay = fromMaybe epoch snapshot.latestJournalDate
-                , HledgerReportOptions._rsQuery = windowQuery
-                }
-        windowQuery =
-            HledgerQuery.And
-                ( HledgerQuery.Type accountTypes
-                    : case snapshot.latestJournalDate of
-                        Just latest ->
-                            [ HledgerQuery.Date
-                                ( HledgerPeriod.periodAsDateSpan
-                                    (Hledger.PeriodTo (addDays 1 latest))
-                                )
-                            ]
-                        Nothing -> []
-                )
         reportSpec =
             HledgerReportOptions.defreportspec
                 { HledgerReportOptions._rsReportOpts = reportOptions
-                , HledgerReportOptions._rsDay = fromMaybe epoch snapshot.latestJournalDate
+                , HledgerReportOptions._rsDay = asOfDay
                 , HledgerReportOptions._rsQuery =
                     HledgerQuery.And
                         [ HledgerQuery.Type accountTypes
                         , HledgerQuery.Date (HledgerPeriod.periodAsDateSpan reportPeriod)
                         ]
                 }
-        filteredJournal =
-            snapshot.journal
-                { Hledger.jtxns = transactions
-                , Hledger.jpricedirectives = pricesThroughLatest
-                }
-        pricesThroughLatest =
-            -- hledger expands the final interval to its calendar boundary, so
-            -- the price oracle must also exclude directives beyond the cutoff.
-            case snapshot.latestJournalDate of
-                Nothing -> snapshot.journal.jpricedirectives
-                Just latest ->
-                    filter
-                        ((<= latest) . Hledger.pddate)
-                        snapshot.journal.jpricedirectives
+        -- The final period can end after the as-of day, and a balance is valued
+        -- at the end of its period. The journal holds no later price by then.
+        reportedJournal = current.journal{Hledger.jtxns = reportedTransactions}
 
-reportWindow ::
-    Granularity ->
-    Hledger.Journal ->
-    HledgerReportOptions.ReportSpec ->
-    (Hledger.Period, Hledger.Interval)
-reportWindow granularity journal reportSpec =
+{- | From the first posting to the as-of day: the last 24 months, or every year.
+A reader who looks at years expects all of them.
+-}
+reportWindow :: Snapshot -> Cadence -> Day -> [Hledger.Transaction] -> Hledger.Period
+reportWindow snapshot cadence asOfDay posted =
     case selectedPeriods of
-        [] -> (Hledger.PeriodAll, interval)
+        [] -> Hledger.PeriodAll
         first : rest ->
-            let final = fromMaybe first (lastMaybe rest)
-                windowStart = reportPeriodStart first
-                windowEnd = addDays 1 (reportPeriodEnd final)
-             in (Hledger.PeriodBetween windowStart windowEnd, interval)
+            Hledger.PeriodBetween
+                (reportPeriodStart first)
+                (addDays 1 (reportPeriodEnd (fromMaybe first (lastMaybe rest))))
   where
-    interval =
-        case granularity of
-            Monthly -> Hledger.Months 1
-            Yearly -> Hledger.Years 1
-    periods = periodsFromReport granularity journal reportSpec
+    firstDay = Set.lookupMin (postingDays snapshot posted)
+    periods = maybe [] (\day -> periodsBetween cadence day asOfDay) firstDay
     selectedPeriods =
-        case granularity of
-            Monthly -> takeLast 24 periods
-            Yearly -> periods
+        case cadence of
+            EveryMonth -> takeLast 24 periods
+            EveryFiscalYear _ -> periods
 
-reportPeriodsFrom :: Granularity -> HledgerMultiBalance.MultiBalanceReport -> [ReportPeriod]
-reportPeriodsFrom granularity report = concatMap (periodsFromDateSpan granularity) report.prDates
+reportPeriodsFrom :: Cadence -> HledgerMultiBalance.MultiBalanceReport -> [ReportPeriod]
+reportPeriodsFrom cadence report =
+    periodContaining cadence <$> mapMaybe HledgerDates.spanStart report.prDates
 
-periodsWithData :: Granularity -> [Hledger.Transaction] -> [ReportPeriod] -> [ReportPeriod]
-periodsWithData granularity transactions periods =
-    case granularity of
-        Monthly ->
-            let dataMonths = Set.fromList (fmap (monthKey . (.tdate)) transactions)
-             in filter ((`Set.member` dataMonths) . reportPeriodKey) periods
-        Yearly -> periods
+{- | The periods worth showing: years without a gap, but only the months with
+postings, and always the last one, which contains the as-of day. There are none
+when nothing is posted.
+
+hledger buckets by posting date, which may differ from the transaction's.
+Selecting months by transaction date would hide the bucket holding such a posting.
+-}
+periodsWithData :: Snapshot -> Cadence -> [Hledger.Transaction] -> [ReportPeriod] -> [ReportPeriod]
+periodsWithData snapshot cadence transactions periods
+    | Set.null days = []
+    | otherwise =
+        case cadence of
+            EveryMonth ->
+                let lastKey = reportPeriodKey <$> lastMaybe periods
+                    isShown period =
+                        Just (reportPeriodKey period) == lastKey || hasPosting period
+                 in filter isShown periods
+            EveryFiscalYear _ -> periods
+  where
+    days = postingDays snapshot transactions
+    hasPosting period =
+        maybe False (<= reportPeriodEnd period) (Set.lookupGE (reportPeriodStart period) days)
 
 reportTotals :: Text -> ReportSide -> [Conversion Decimal]
 reportTotals commodity side = fmap (conversionFromMixed commodity) side.columns
 
 reportMissing :: Text -> ReportSide -> Set Text
-reportMissing commodity side =
-    Set.unions
-        [ missingCommodities commodity amount
-        | amount <- side.columns <> concatMap (.prrAmounts) side.rows
-        ]
+reportMissing commodity = Set.unions . periodsMissing commodity
+
+{- | The unconverted commodities of each period. Rows are inspected as well as
+the period's total because amounts that cancel in the total still leave
+individual accounts unconverted.
+-}
+periodsMissing :: Text -> ReportSide -> [Set Text]
+periodsMissing commodity side =
+    List.foldl'
+        (zipWith (<>))
+        (missingFrom side.columns)
+        (missingFrom . (.prrAmounts) <$> side.rows)
+  where
+    missingFrom = fmap (missingCommodities commodity)
 
 selectedPeriod :: Maybe Text -> [ReportPeriod] -> Maybe ReportPeriod
 selectedPeriod requested periods =
@@ -271,13 +289,14 @@ credit-normal sides; reversals must keep their opposite sign.
 -}
 breakdownItemsFor ::
     (Decimal -> Decimal) ->
+    Decimal ->
     Text ->
     DisplayDepth ->
     Maybe ReportPeriod ->
     [ReportPeriod] ->
     ReportSide ->
     (Text, [BreakdownItem])
-breakdownItemsFor normalize commodity depth selected periods side =
+breakdownItemsFor normalize negligible commodity depth selected periods side =
     case selected of
         Nothing -> ("", [])
         Just period ->
@@ -290,7 +309,7 @@ breakdownItemsFor normalize commodity depth selected periods side =
                         ( \row -> do
                             amount <- atIndex periodIndex row.prrAmounts
                             quantity <- conversionValue (conversionFromMixed commodity amount)
-                            if abs quantity < 0.000001
+                            if abs quantity < negligible
                                 then Nothing
                                 else
                                     Just
@@ -311,4 +330,4 @@ breakdownItemsFor normalize commodity depth selected periods side =
                                 ]
                             )
                     ]
-             in (reportPeriodKey period, filter ((>= 0.000001) . abs . (.quantity)) depthGrouped)
+             in (reportPeriodKey period, filter ((>= negligible) . abs . (.quantity)) depthGrouped)

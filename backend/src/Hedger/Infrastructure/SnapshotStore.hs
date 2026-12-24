@@ -3,13 +3,13 @@ module Hedger.Infrastructure.SnapshotStore (
     SnapshotStoreRead (..),
     SnapshotStore,
     snapshotJournalPath,
-    awaitRevisionChange,
     awaitStateChange,
     currentGeneration,
     currentRevision,
     loadSnapshot,
     newSnapshotStore,
     readCurrentSnapshot,
+    readGeneration,
     readLastReloadError,
     readSnapshotStore,
     reloadSnapshot,
@@ -123,6 +123,11 @@ samePublishedState previous next =
 currentRevision :: SnapshotStore -> IO Text
 currentRevision SnapshotStore{..} = storeRevision <$> readTVarIO storeState
 
+-- | The published state together with its generation, read as one transaction.
+readGeneration :: SnapshotStore -> IO (Int, SnapshotStoreRead)
+readGeneration SnapshotStore{..} =
+    atomically ((,) <$> readTVar storeGeneration <*> readTVar storeState)
+
 currentGeneration :: SnapshotStore -> IO Int
 currentGeneration SnapshotStore{..} = readTVarIO storeGeneration
 
@@ -133,15 +138,6 @@ awaitStateChange SnapshotStore{..} seen =
         check (generation /= seen)
         state <- readTVar storeState
         pure (generation, state)
-
--- Blocks until a revision different from @seen@ is published, so a caller can
--- react to reloads without polling.
-awaitRevisionChange :: SnapshotStore -> Text -> IO Text
-awaitRevisionChange SnapshotStore{..} seen =
-    atomically $ do
-        revision <- storeRevision <$> readTVar storeState
-        check (revision /= seen)
-        pure revision
 
 -- State projections and transitions
 storeReloadResult :: Either SnapshotLoadError Snapshot -> SnapshotStoreRead -> SnapshotStoreRead

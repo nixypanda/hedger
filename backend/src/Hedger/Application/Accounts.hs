@@ -8,13 +8,13 @@ module Hedger.Application.Accounts (
 
 import Control.Monad.Except (throwError)
 import Control.Monad.Reader (asks)
+import Data.Decimal (Decimal)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
-import Data.Time (Day, fromGregorian)
+import Data.Time (Day)
 
-import Hledger.Data.AccountName qualified as HledgerAccountName
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AccountRegisterQuery (RegisterPageRequest (..))
@@ -23,7 +23,7 @@ import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSna
 import Hedger.Application.Common (SnapshotMetadata, metadataFor)
 import Hedger.Config (Config (..))
 import Hedger.Domain.Account qualified as Account
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 
 data AccountTreeNode = AccountTreeNode
     { path :: Text
@@ -40,12 +40,13 @@ data AccountsTree = AccountsTree
     { metadata :: SnapshotMetadata
     , accounts :: [AccountTreeNode]
     , displayCommodity :: Text
-    , valuationDate :: Day
+    , negligible :: Decimal
     }
 
 data AccountRegister = AccountRegister
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , entries :: [AccountRegisterQuery.RegisterEntry]
     , nextCursor :: Maybe Text
     }
@@ -57,40 +58,46 @@ accountsTree requestedCommodity = do
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
         displayCommodity = fromMaybe configuredCommodity (nonEmpty requestedCommodity)
-        valuationDate = fromMaybe (fromGregorian 1970 1 1) snapshot.latestJournalDate
+        asOfDay = snapshotContext.asOfDay
         valuationContext =
-            Account.mkValuationContext snapshot.journal displayCommodity valuationDate
+            Account.mkValuationContext snapshot.journal displayCommodity asOfDay
     pure
         AccountsTree
             { metadata = responseMetadata
             , accounts =
-                toAccountTreeNode snapshot.journal valuationContext <$> snapshot.accountTree.asubs
+                toAccountTreeNode snapshot asOfDay valuationContext <$> snapshot.accountTree.asubs
             , displayCommodity
-            , valuationDate
+            , negligible = Account.negligibleIn snapshot displayCommodity
             }
 
 toAccountTreeNode ::
-    Hledger.Journal ->
+    Snapshot ->
+    Day ->
     Account.ValuationContext ->
     Hledger.Account Hledger.BalanceData ->
     AccountTreeNode
-toAccountTreeNode journal valuationContext account =
+toAccountTreeNode snapshot asOfDay valuationContext account =
     AccountTreeNode
         { path = account.aname
         , name = accountLeafName account.aname
-        , accountType = HledgerAccountName.accountNameType journal.jaccounttypes account.aname
+        , accountType = accountTypeOf snapshot account.aname
         , hasChildren = not (null account.asubs)
         , directBalances = direct
         , subtreeBalances = subtree
         , valuation = Account.valueBalances valuationContext direct subtree
-        , children = toAccountTreeNode journal valuationContext <$> account.asubs
+        , children = toAccountTreeNode snapshot asOfDay valuationContext <$> account.asubs
         }
   where
-    direct = Hledger.bdexcludingsubs (totalBalanceData account.adata)
-    subtree = Hledger.bdincludingsubs (totalBalanceData account.adata)
+    balance = balanceDataThrough asOfDay account.adata
+    direct = Hledger.bdexcludingsubs balance
+    subtree = Hledger.bdincludingsubs balance
 
-totalBalanceData :: Hledger.PeriodData Hledger.BalanceData -> Hledger.BalanceData
-totalBalanceData periodData = foldMap id (periodData.pdpre : Map.elems periodData.pdperiods)
+{- | An account that only has later postings stays in the tree with a zero
+balance, so that its register can still be opened.
+-}
+balanceDataThrough :: Day -> Hledger.PeriodData Hledger.BalanceData -> Hledger.BalanceData
+balanceDataThrough day periodData =
+    foldMap id (periodData.pdpre : Map.elems (Map.takeWhileAntitone (<= day) periodData.pdperiods))
 
 accountLeafName :: Text -> Text
 accountLeafName name =
@@ -115,6 +122,7 @@ accountRegister request = do
         AccountRegister
             { metadata = responseMetadata
             , displayCommodity = resolvedCommodity
+            , negligible = Account.negligibleIn snapshot resolvedCommodity
             , entries = page.entries
             , nextCursor = page.nextCursor
             }

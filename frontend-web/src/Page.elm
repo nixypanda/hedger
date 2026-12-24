@@ -1,4 +1,4 @@
-module Page exposing (Context, Model(..), Msg(..), OutMsg(..), init, update, view)
+module Page exposing (Context, Model(..), Msg(..), OutMsg(..), init, refresh, update, view)
 
 import Api.Ledgers as Ledgers
 import Element exposing (Element)
@@ -150,6 +150,25 @@ init context maybeExistingModel =
 
 
 -- UPDATE
+
+
+{-| Reload what the current page shows after its journal changed. Unlike
+navigating, this keeps the filters, the selections, and the content on screen.
+-}
+refresh : Context -> Model -> ( Model, Cmd Msg, OutMsg )
+refresh context model =
+    case ( context.route, model ) of
+        ( NetWorth, NetWorthPage _ ) ->
+            update context (GotNetWorthMsg NetWorthPage.Refresh) model
+
+        ( Cashflow, CashflowPage _ ) ->
+            update context (GotCashflowMsg CashflowPage.Refresh) model
+
+        ( Investments, InvestmentsPage _ ) ->
+            update context (GotInvestmentsMsg InvestmentsPage.Refresh) model
+
+        _ ->
+            init context (Just model)
 
 
 type Msg

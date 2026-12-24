@@ -1,20 +1,21 @@
 module Hedger.Domain.Account (
-    AccountInfo (aname, atype),
     DisplayDepth (..),
     ValuationContext,
     ValuationCompleteness (..),
     ValuedBalances (directBalance, subtreeBalance, completeness),
-    accountInfo,
-    accountLabel,
     atDepth,
     displayDepthValue,
-    isCashOnly,
     mkValuationContext,
+    negligibleIn,
+    negligibleQuantity,
     parseDisplayDepth,
     valueAt,
     valueBalances,
+    valuationCompleteness,
 ) where
 
+import Data.Decimal (Decimal, DecimalRaw (Decimal))
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Time (Day)
 
@@ -25,6 +26,7 @@ import Hledger.Data.Types qualified as Hledger
 import Hledger.Data.Valuation qualified as HledgerValuation
 
 import Hedger.Domain.Internal.Account
+import Hedger.Domain.Snapshot (Snapshot (..))
 
 -- | Collapse an account path to the first @depth@ components.
 atDepth :: DisplayDepth -> Text -> Text
@@ -65,7 +67,10 @@ valueBalances context direct subtree =
     ValuedBalances
         { directBalance = valuedDirect
         , subtreeBalance = valuedSubtree
-        , completeness = valuationCompleteness context.targetCommodity valuedDirect valuedSubtree
+        , completeness =
+            valuationCompleteness
+                context.targetCommodity
+                [valuedDirect, valuedSubtree]
         }
   where
     valuedDirect = context.valueAtDate direct
@@ -74,11 +79,29 @@ valueBalances context direct subtree =
 valueAt :: ValuationContext -> Hledger.MixedAmount -> Hledger.MixedAmount
 valueAt context = context.valueAtDate
 
-valuationCompleteness :: Text -> Hledger.MixedAmount -> Hledger.MixedAmount -> ValuationCompleteness
-valuationCompleteness target direct subtree
+-- | Quantities smaller than this are treated as rounding dust, not a real balance.
+negligibleQuantity :: Decimal
+negligibleQuantity = 0.000001
+
+{- | The same for amounts of one commodity. Where the ledger writes it with more
+decimals, as with bitcoin, only less than its smallest unit is dust.
+-}
+negligibleIn :: Snapshot -> Text -> Decimal
+negligibleIn snapshot commodity =
+    case Map.lookup commodity (HledgerJournal.journalCommodityStyles snapshot.journal) of
+        Just Hledger.AmountStyle{asprecision = Hledger.Precision digits}
+            | digits > 6 -> Decimal digits 1
+        _ -> negligibleQuantity
+
+-- | How much of these already-valued amounts reached the target commodity.
+valuationCompleteness :: Text -> [Hledger.MixedAmount] -> ValuationCompleteness
+valuationCompleteness target valued
     | all isTarget projected = Complete
     | any isTarget projected = Partial
     | otherwise = Unavailable
   where
-    projected = HledgerAmount.amountsRaw direct <> HledgerAmount.amountsRaw subtree
+    projected =
+        filter
+            ((>= negligibleQuantity) . abs . (.aquantity))
+            (concatMap HledgerAmount.amountsRaw valued)
     isTarget amount = amount.acommodity == target

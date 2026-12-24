@@ -4,6 +4,9 @@ module Hedger.Interface.HTTP.Core.Common (
     accountTypeText,
     commodityQuantities,
     decimalText,
+    Money,
+    moneyText,
+    valuedQuantities,
     granularityText,
     investmentCompletenessText,
     parseGranularity,
@@ -37,6 +40,7 @@ import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AppM (AppM, Env, runAppM)
 import Hedger.Application.Common (SnapshotFreshness (..), SnapshotMetadata (..))
+import Hedger.Application.Granularity (Granularity (..))
 import Hedger.Application.PageRequest (
     PageLimit,
     defaultPageLimit,
@@ -47,7 +51,6 @@ import Hedger.Application.PageRequest (
 import Hedger.Domain.Account qualified as Account
 import Hedger.Domain.Error (AppError (..))
 import Hedger.Domain.InvestmentPerformance qualified as Performance
-import Hedger.Domain.Period (Granularity (..))
 import Hedger.Interface.HTTP.Core.Errors (appErrorStatus, toEnvelope)
 
 runAction :: Env -> Maybe Text -> AppM value -> Handler value
@@ -93,6 +96,8 @@ parseCanonicalAccountPath raw =
 data ResponseMetadata = ResponseMetadata
     { ledgerId :: Text
     , revision :: Text
+    , asOf :: Day
+    -- ^ The figures describe this day; later entries are only listed.
     , freshness :: Text
     , warnings :: [Text]
     }
@@ -107,11 +112,36 @@ data CommodityQuantity = CommodityQuantity
     deriving anyclass (ToJSON, FromJSON)
 
 commodityQuantities :: Hledger.MixedAmount -> [CommodityQuantity]
-commodityQuantities =
-    fmap toCommodityQuantity . HledgerAmount.amountsRaw . HledgerAmount.mixedAmountStripCosts
+commodityQuantities = fmap toCommodityQuantity . commodityAmounts
+
+commodityAmounts :: Hledger.MixedAmount -> [Hledger.Amount]
+commodityAmounts = HledgerAmount.amountsRaw . HledgerAmount.mixedAmountStripCosts
 
 decimalText :: Decimal -> Text
 decimalText = Text.pack . show
+
+-- | How a report writes an amount of its display commodity.
+type Money = Decimal -> Text
+
+-- | A computed amount, where less than the given dust reads as zero.
+moneyText :: Decimal -> Money
+moneyText negligible amount
+    | abs amount < negligible = "0"
+    | otherwise = decimalText amount
+
+{- | The components of an amount valued in the display commodity. Components that
+could not be converted are raw quantities and keep their digits.
+-}
+valuedQuantities :: Decimal -> Text -> Hledger.MixedAmount -> [CommodityQuantity]
+valuedQuantities negligible displayCommodity = fmap projected . commodityAmounts
+  where
+    projected amount
+        | amount.acommodity == displayCommodity =
+            CommodityQuantity
+                { commodity = displayCommodity
+                , quantity = moneyText negligible amount.aquantity
+                }
+        | otherwise = toCommodityQuantity amount
 
 parseGranularity :: Text -> Either AppError Granularity
 parseGranularity value =
@@ -139,12 +169,8 @@ investmentCompletenessText status =
         Performance.Unavailable -> "unavailable"
 
 projectedCompletenessText :: Text -> Hledger.MixedAmount -> Text
-projectedCompletenessText displayCommodity valuedAmount
-    | all ((== displayCommodity) . (.commodity)) projected = "complete"
-    | any ((== displayCommodity) . (.commodity)) projected = "partial"
-    | otherwise = "unavailable"
-  where
-    projected = commodityQuantities valuedAmount
+projectedCompletenessText displayCommodity =
+    valuationCompletenessText . Account.valuationCompleteness displayCommodity . pure
 
 toCommodityQuantity :: Hledger.Amount -> CommodityQuantity
 toCommodityQuantity amount =
@@ -155,6 +181,7 @@ toResponseMetadata value =
     ResponseMetadata
         { ledgerId = value.ledgerId
         , revision = value.revision
+        , asOf = value.asOfDay
         , freshness = case value.freshness of
             Fresh -> "fresh"
             Stale _ -> "stale"

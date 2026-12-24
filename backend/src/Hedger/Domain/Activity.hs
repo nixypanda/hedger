@@ -24,7 +24,7 @@ module Hedger.Domain.Activity (
 
 import Data.Decimal (Decimal)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -39,6 +39,7 @@ import Hedger.Domain.ActivityEvent (
     ActivityEvent (..),
     ActivityIssue (..),
     AssetMovement (..),
+    DatedEvent (..),
     EventGroup (..),
     ExpenseAccount,
     FlowChange (..),
@@ -46,7 +47,7 @@ import Hedger.Domain.ActivityEvent (
     LiabilityMovement (..),
     PositiveAmount,
     assetAccountName,
-    classifyTransactionFor,
+    classifyTransactionsFor,
     expenseAccountName,
     incomeAccountName,
     liabilityAccountName,
@@ -69,7 +70,8 @@ import Hedger.Domain.Period (
     yearMonthMonth,
     yearMonthStart,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot, hasOwnPostingDates, postedOn, throughDay)
+import Hedger.Domain.Valuation (conversionMissing, conversionValue)
 
 data ActivityKind
     = IncomeActivity
@@ -171,33 +173,57 @@ data ActivityBuckets
 computeActivity ::
     Snapshot ->
     [Hledger.Transaction] ->
+    Day ->
     Text ->
     ActivityKind ->
     ActivityRange ->
     Account.DisplayDepth ->
     ReportPeriod ->
     ActivityFigures
-computeActivity snapshot filtered commodity activityKind activityRange depth activityPeriod =
+computeActivity snapshot filtered asOfDay commodity activityKind activityRange depth period =
     ActivityFigures
         { buckets = typedBuckets activityKind projections
-        , missing = Set.unions [missingCommodities | (_, missingCommodities, _) <- results]
-        , issues = Set.unions [problems | (_, _, problems) <- results]
+        , missing =
+            Set.unions [conversionMissing event.valued | (_, dated) <- inPeriod, event <- dated]
+        , issues =
+            Set.unions
+                [problems | (transaction, _, problems) <- classified, within transaction.tdate]
         }
   where
-    inRange =
-        filter
-            ( \transaction ->
-                transaction.tdate >= reportPeriodStart activityPeriod
-                    && transaction.tdate <= reportPeriodEnd activityPeriod
-            )
-            filtered
-    results = fmap (activityContribution snapshot commodity activityKind) inRange
-    contributions = mapMaybe (\(contribution, _, _) -> contribution) results
+    within day =
+        day >= reportPeriodStart period && day <= reportPeriodEnd period
+    -- The legs still to come say what the posted ones are part of, so a
+    -- transaction is classified whole and its later events are left out.
+    isCounted transaction = any ((<= asOfDay) . postedOn transaction) transaction.tpostings
+    -- A posting can carry its own date, so the transaction's alone does not
+    -- decide whether it touches the period.
+    touchesPeriod transaction =
+        within transaction.tdate
+            || hasOwnPostingDates snapshot transaction
+                && any (maybe False within . (.pdate)) transaction.tpostings
+    classified =
+        classifyTransactionsFor
+            (eventGroup activityKind)
+            (throughDay asOfDay snapshot)
+            commodity
+            (filter (\transaction -> touchesPeriod transaction && isCounted transaction) filtered)
+    inPeriod =
+        [ (transaction, filter (\event -> within event.date && event.date <= asOfDay) dated)
+        | (transaction, dated, _) <- classified
+        ]
     bucketed =
         Map.fromListWith
             (<>)
-            [ (activityBucketKey activityRange contribution.date, [contribution])
-            | contribution <- contributions
+            [ (key, [activityContribution transaction events])
+            | (transaction, dated) <- inPeriod
+            , (key, events) <- Map.toList (eventsByBucket dated)
+            ]
+    eventsByBucket dated =
+        Map.fromListWith
+            (flip (<>))
+            [ (activityBucketKey activityRange datedEvent.date, [event])
+            | datedEvent <- dated
+            , Just event <- [conversionValue datedEvent.valued]
             ]
     projections = fmap (toBucketFigures depth activityRange) (Map.toAscList bucketed)
 
@@ -292,7 +318,7 @@ toBucketFigures depth activityRange (key, contributions) =
             FiscalYearActivity ->
                 maybe epoch yearMonthStart (parseYearMonth key)
     itemsFrom ms =
-        [ BreakdownItem{account, quantity = abs quantity}
+        [ BreakdownItem{account, quantity}
         | (account, quantity) <-
             Map.toList
                 (Map.fromListWith (+) [(Account.atDepth depth m.account, m.quantity) | m <- ms])
@@ -307,8 +333,7 @@ toBucketFigures depth activityRange (key, contributions) =
         Map.findWithDefault [] direction contribution.directionCategories
 
 data ActivityContribution = ActivityContribution
-    { date :: Day
-    , total :: Decimal
+    { total :: Decimal
     , increase :: Decimal
     , decrease :: Decimal
     , reallocated :: Decimal
@@ -322,39 +347,24 @@ data ActivityContribution = ActivityContribution
     , transaction :: Hledger.Transaction
     }
 
-activityContribution ::
-    Snapshot ->
-    Text ->
-    ActivityKind ->
-    Hledger.Transaction ->
-    (Maybe ActivityContribution, Set Text, Set ActivityIssue)
-activityContribution snapshot commodity activityKind transaction =
-    ( if null relevant || not (Set.null missingCommodities)
-        then Nothing
-        else Just contribution
-    , missingCommodities
-    , problems
-    )
+activityContribution :: Hledger.Transaction -> [ActivityEvent] -> ActivityContribution
+activityContribution transaction relevant =
+    ActivityContribution
+        { total = sum (fmap (.partTotal) parts)
+        , increase = sum (fmap (.partIncrease) parts)
+        , decrease = sum (fmap (.partDecrease) parts)
+        , reallocated = sum (fmap (.partReallocated) parts)
+        , posted = sum (fmap (.partPosted) parts)
+        , reversed = sum (fmap (.partReversed) parts)
+        , forgiven = sum (fmap (.partForgiven) parts)
+        , borrowingReversed = sum (fmap (.partBorrowingReversed) parts)
+        , categories = concatMap (.partCategories) parts
+        , directionCategories = Map.unionsWith (<>) (fmap (.partDirectionCategories) parts)
+        , events = relevant
+        , transaction
+        }
   where
-    (relevant, missingCommodities, problems) =
-        classifyTransactionFor (eventGroup activityKind) snapshot commodity transaction
     parts = fmap eventPart relevant
-    contribution =
-        ActivityContribution
-            { date = transaction.tdate
-            , total = sum (fmap (.partTotal) parts)
-            , increase = sum (fmap (.partIncrease) parts)
-            , decrease = sum (fmap (.partDecrease) parts)
-            , reallocated = sum (fmap (.partReallocated) parts)
-            , posted = sum (fmap (.partPosted) parts)
-            , reversed = sum (fmap (.partReversed) parts)
-            , forgiven = sum (fmap (.partForgiven) parts)
-            , borrowingReversed = sum (fmap (.partBorrowingReversed) parts)
-            , categories = concatMap (.partCategories) parts
-            , directionCategories = Map.unionsWith (<>) (fmap (.partDirectionCategories) parts)
-            , events = relevant
-            , transaction
-            }
 
 eventGroup :: ActivityKind -> EventGroup
 eventGroup kind =

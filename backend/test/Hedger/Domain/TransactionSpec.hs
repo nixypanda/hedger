@@ -3,7 +3,6 @@ module Hedger.Domain.TransactionSpec (
 ) where
 
 import Control.Monad (when)
-import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (fromGregorian)
@@ -19,16 +18,7 @@ import Hledger.Data.Posting (nullposting)
 import Hledger.Data.Transaction (nulltransaction)
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Domain.Account (AccountInfo, accountInfo)
-import Hedger.Domain.Internal.Account (isAssetOnly, isCashOnly, isLiabilities, isRevenue)
-import Hedger.Domain.Internal.Transaction (
-    AccountGroup (..),
-    DominantMovement (..),
-    accountGroup,
-    dominantMovement,
-    fraction,
-    fractionValue,
- )
+import Hedger.Domain.Snapshot (accountTypeOf)
 import Hedger.Domain.Transaction (
     TransactionClassification (..),
     classificationFor,
@@ -41,6 +31,7 @@ import Hedger.Generators (
     genIntentTransaction,
     genTransactions,
  )
+import Hedger.SyntheticTransactions (mkSnapshot)
 
 transactionSpec :: TestTree
 transactionSpec =
@@ -61,24 +52,6 @@ transactionSpec =
             [ testCase "income account disqualifies" openingIncomeDisqualifies
             , testCase "empty debits is not opening" openingEmptyDebits
             ]
-        , testGroup
-            "dominantMovement"
-            [ testCase "two groups exact tie uses alphabetical order" dominantTwoGroupsTie
-            , testCase "fractions reject values outside the unit interval" fractionBounds
-            , testGroup
-                "properties"
-                [ testProperty "no debit postings yields NoDebits" dominantEmptyDebits
-                , testProperty
-                    "the returned group's sum is the largest among all groups"
-                    dominantIsMaximal
-                , testProperty
-                    "splicing in extra credit postings never changes the result"
-                    dominantSpliceCreditsInvariant
-                , testProperty
-                    "dropping all credit postings never changes the result"
-                    dominantDropCreditsInvariant
-                ]
-            ]
         ]
 
 -- Test transactions
@@ -91,28 +64,13 @@ incomeTransaction =
             ]
         }
 
-tieTransaction :: Hledger.Transaction
-tieTransaction =
-    nulltransaction
-        { Hledger.tpostings =
-            [ nullposting
-                { Hledger.paccount = "assets:cash:bank"
-                , Hledger.pamount = mixed [num (-100)]
-                }
-            , nullposting
-                { Hledger.paccount = "assets:investments:stock"
-                , Hledger.pamount = mixed [num 50]
-                }
-            , nullposting
-                { Hledger.paccount = "expenses:food"
-                , Hledger.pamount = mixed [num 50]
-                }
-            ]
-        }
-
 -- isOpening tests
 openingIncomeDisqualifies :: Assertion
-openingIncomeDisqualifies = assertEqual "income disqualifies" False (isOpening incomeTransaction)
+openingIncomeDisqualifies =
+    assertEqual
+        "income disqualifies"
+        False
+        (isOpening (mkSnapshot []) incomeTransaction)
 
 openingEmptyDebits :: Assertion
 openingEmptyDebits = do
@@ -125,25 +83,7 @@ openingEmptyDebits = do
                         }
                     ]
                 }
-    assertEqual "empty debits" False (isOpening txn)
-
--- dominantMovement tests
-dominantTwoGroupsTie :: Assertion
-dominantTwoGroupsTie =
-    assertEqual
-        "assets 50 vs expenses 50"
-        (fraction 0.5)
-        ( case dominantMovement tieTransaction of
-            Dominant Assets pct -> Just pct
-            _ -> Nothing
-        )
-
-fractionBounds :: Assertion
-fractionBounds = do
-    assertEqual "zero is valid" (Just 0) (fractionValue <$> fraction 0)
-    assertEqual "one is valid" (Just 1) (fractionValue <$> fraction 1)
-    assertEqual "negative value is invalid" Nothing (fraction (-0.01))
-    assertEqual "value above one is invalid" Nothing (fraction 1.01)
+    assertEqual "empty debits" False (isOpening (mkSnapshot []) txn)
 
 -- Sorting tests
 syntheticTransactions :: [Hledger.Transaction]
@@ -205,8 +145,6 @@ isDescending [] = True
 isDescending [_] = True
 isDescending (x : y : rest) = x >= y && isDescending (y : rest)
 
--- dominantMovement properties
-
 -- | An account name that classifies into one of the known top-level groups.
 genGroupAccountName :: Gen Text
 genGroupAccountName = do
@@ -236,65 +174,8 @@ genGroupTransaction = do
             , Hledger.tpostings = postings
             }
 
--- | A posting with a negative (credit) amount and an arbitrary, unclassified account.
-genArbitraryCreditPosting :: Gen Hledger.Posting
-genArbitraryCreditPosting = do
-    account <- Text.pack <$> Gen.list (Range.linear 1 30) Gen.alphaNum
-    quantity <- Gen.integral (Range.linear (-1000000) (-1))
-    pure
-        nullposting
-            { Hledger.paccount = account
-            , Hledger.pamount = mixed [num (fromInteger quantity)]
-            }
-
 isCredit :: Hledger.Posting -> Bool
 isCredit p = any ((< 0) . (.aquantity)) (amountsRaw p.pamount)
-
-dominantEmptyDebits :: Property
-dominantEmptyDebits =
-    property $ do
-        postings <- forAll (Gen.list (Range.linear 0 5) genArbitraryCreditPosting)
-        let tx = nulltransaction{Hledger.tpostings = postings}
-        dominantMovement tx === NoDebits
-
-dominantIsMaximal :: Property
-dominantIsMaximal =
-    property $ do
-        tx <- forAll genGroupTransaction
-        let groupSums =
-                Map.fromListWith
-                    (+)
-                    [ (accountGroup (accountInfo p.paccount), abs amount.aquantity)
-                    | p <- tx.tpostings
-                    , amount <- amountsRaw p.pamount
-                    , amount.aquantity > 0
-                    ]
-            dominantSum =
-                case dominantMovement tx of
-                    Dominant dominantGroup _ -> Map.findWithDefault 0 dominantGroup groupSums
-                    NoDebits -> 0
-        assert (all (<= dominantSum) (Map.elems groupSums))
-
-spliceAt :: Int -> [value] -> [value] -> [value]
-spliceAt position extra values =
-    let (before, after) = splitAt position values
-     in before <> extra <> after
-
-dominantSpliceCreditsInvariant :: Property
-dominantSpliceCreditsInvariant =
-    property $ do
-        tx <- forAll genGroupTransaction
-        extras <- forAll (Gen.list (Range.linear 0 5) genArbitraryCreditPosting)
-        position <- forAll (Gen.integral (Range.linear 0 (length tx.tpostings)))
-        let spliced = tx{Hledger.tpostings = spliceAt position extras tx.tpostings}
-        dominantMovement spliced === dominantMovement tx
-
-dominantDropCreditsInvariant :: Property
-dominantDropCreditsInvariant =
-    property $ do
-        tx <- forAll genGroupTransaction
-        let onlyNonCredits = tx{Hledger.tpostings = filter (not . isCredit) tx.tpostings}
-        dominantMovement onlyNonCredits === dominantMovement tx
 
 -- classificationFor laws
 
@@ -316,7 +197,7 @@ intentRoundTrip =
     property $ do
         intent <- forAll (Gen.element [minBound .. maxBound])
         tx <- forAll (genIntentTransaction intent)
-        classificationFor tx === intentClassification intent
+        classificationFor (mkSnapshot []) tx === intentClassification intent
 
 {- | Exercise both arbitrary group-shaped accounts and the curated per-intent
 recipes, so every classification branch is reachable.
@@ -340,8 +221,9 @@ debitPostings :: Hledger.Transaction -> [Hledger.Posting]
 debitPostings tx = filter isDebit tx.tpostings
 
 -- | Does any posting's inferred account satisfy the predicate?
-anyPostingAccount :: (AccountInfo -> Bool) -> [Hledger.Posting] -> Bool
-anyPostingAccount predicate = any (predicate . accountInfo . (.paccount))
+anyPostingAccount :: [Hledger.AccountType] -> [Hledger.Posting] -> Bool
+anyPostingAccount types =
+    any ((`elem` fmap Just types) . accountTypeOf (mkSnapshot []) . (.paccount))
 
 classificationStructuralPostconditions :: Property
 classificationStructuralPostconditions =
@@ -354,55 +236,41 @@ structural invariant implied by the branch that produced it.
 -}
 structuralLaws :: Hledger.Transaction -> PropertyT IO ()
 structuralLaws tx = do
-    let classification = classificationFor tx
-        movement = dominantMovement tx
-        dominantPct =
-            case movement of
-                Dominant _ pct -> fractionValue pct
-                NoDebits -> 0
+    let classification = classificationFor (mkSnapshot []) tx
         credits = creditPostings tx
         debits = debitPostings tx
 
     footnote "isOpening implies OpeningBalance"
-    when (isOpening tx) (classification === OpeningBalance)
+    when (isOpening (mkSnapshot []) tx) (classification === OpeningBalance)
 
-    footnote "AssetAcquisition implies a cash credit and an asset debit"
+    footnote "AssetAcquisition implies a cash or liability credit and an asset debit"
     when (classification == AssetAcquisition) $ do
-        assert (anyPostingAccount isCashOnly credits)
-        assert (anyPostingAccount isAssetOnly debits)
+        assert (anyPostingAccount [Hledger.Cash, Hledger.Liability] credits)
+        assert (anyPostingAccount [Hledger.Asset] debits)
 
-    footnote "AssetDisposal implies an asset credit and a cash debit"
+    footnote "AssetDisposal implies an asset credit and a cash or liability debit"
     when (classification == AssetDisposal) $ do
-        assert (anyPostingAccount isAssetOnly credits)
-        assert (anyPostingAccount isCashOnly debits)
+        assert (anyPostingAccount [Hledger.Asset] credits)
+        assert (anyPostingAccount [Hledger.Cash, Hledger.Liability] debits)
 
     footnote "AssetReallocation implies asset credits and asset debits"
     when (classification == AssetReallocation) $ do
-        assert (anyPostingAccount isAssetOnly credits)
-        assert (anyPostingAccount isAssetOnly debits)
+        assert (anyPostingAccount [Hledger.Asset] credits)
+        assert (anyPostingAccount [Hledger.Asset] debits)
 
     footnote "Borrowing implies a liability credit"
-    when (classification == Borrowing) (assert (anyPostingAccount isLiabilities credits))
+    when (classification == Borrowing) (assert (anyPostingAccount [Hledger.Liability] credits))
 
-    footnote "Repayment implies a liability-dominant debit and a liability debit"
-    when (classification == Repayment) $ do
-        assert (isDominant Liabilities movement)
-        assert (anyPostingAccount isLiabilities debits)
+    footnote "Repayment implies a liability debit"
+    when (classification == Repayment) (assert (anyPostingAccount [Hledger.Liability] debits))
 
-    footnote "TransactionExpense implies an expense-dominant debit"
-    when (classification == TransactionExpense) (assert (isDominant Expenses movement))
+    footnote "TransactionExpense implies an expense posting"
+    when (classification == TransactionExpense) $
+        assert (anyPostingAccount [Hledger.Expense] (credits <> debits))
 
-    footnote "TransactionIncome implies an asset-dominant debit and a revenue credit"
-    when (classification == TransactionIncome) $ do
-        assert (isDominant Assets movement)
-        assert (anyPostingAccount isRevenue credits)
-
-    footnote "below the threshold and not opening implies Unclassified"
-    when (not (isOpening tx) && dominantPct < 0.8) (classification === Unclassified)
-
-isDominant :: AccountGroup -> DominantMovement -> Bool
-isDominant group (Dominant actual _) = actual == group
-isDominant _ NoDebits = False
+    footnote "TransactionIncome implies a revenue posting"
+    when (classification == TransactionIncome) $
+        assert (anyPostingAccount [Hledger.Revenue, Hledger.Gain] (credits <> debits))
 
 postingOrderIndependence :: Property
 postingOrderIndependence =
@@ -410,5 +278,4 @@ postingOrderIndependence =
         tx <- forAll genGroupTransaction
         shuffled <- forAll (Gen.shuffle tx.tpostings)
         let reordered = tx{Hledger.tpostings = shuffled}
-        classificationFor reordered === classificationFor tx
-        dominantMovement reordered === dominantMovement tx
+        classificationFor (mkSnapshot []) reordered === classificationFor (mkSnapshot []) tx

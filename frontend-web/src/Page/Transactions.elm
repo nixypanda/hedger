@@ -33,7 +33,7 @@ import Data.Date as Date
 import Data.Freshness exposing (Freshness(..))
 import Data.Paginated as Paginated exposing (Paginated)
 import Data.Revision as Revision
-import Data.Transaction exposing (Posting, Transaction, TransactionEffect(..))
+import Data.Transaction as Transaction exposing (Posting, Transaction, TransactionEffect(..))
 import Element exposing (Element)
 import Element.Font as Font
 import Element.Input as Input
@@ -331,10 +331,26 @@ applyDraft (Model data) =
 
 receive : Request -> Result ApiError Response -> Model -> Model
 receive request result (Model data) =
+    let
+        paginated =
+            Paginated.receive config request (Result.map wrap result) data.paginated
+
+        transactionsOf =
+            Paginated.currentPage
+                >> Maybe.map (.response >> .transactions)
+                >> Maybe.withDefault []
+    in
     Model
         { data
-            | paginated =
-                Paginated.receive config request (Result.map wrap result) data.paginated
+            | paginated = paginated
+            , selection =
+                data.selection
+                    |> Maybe.andThen
+                        (Transaction.successor
+                            { before = transactionsOf data.paginated
+                            , after = transactionsOf paginated
+                            }
+                        )
             , loadMoreBlockedAttempts = 0
         }
 

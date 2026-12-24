@@ -49,6 +49,7 @@ type Icon
     | Download
     | AlertTriangle
     | Info
+    | Help
 
 
 view :
@@ -352,6 +353,12 @@ shapes icon =
                 []
             , line [ SvgA.x1 "12", SvgA.y1 "9", SvgA.x2 "12", SvgA.y2 "13" ] []
             , line [ SvgA.x1 "12", SvgA.y1 "17", SvgA.x2 "12", SvgA.y2 "17" ] []
+            ]
+
+        Help ->
+            [ circle [ SvgA.cx "12", SvgA.cy "12", SvgA.r "9" ] []
+            , path [ SvgA.d "M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8" ] []
+            , line [ SvgA.x1 "12", SvgA.y1 "16.5", SvgA.x2 "12", SvgA.y2 "16.5" ] []
             ]
 
         Info ->

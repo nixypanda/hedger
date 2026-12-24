@@ -331,7 +331,37 @@ body {
   opacity: 1;
 }
 
+.ui-hint-button {
+  position: relative;
+}
+
+/* A larger touch target than the icon, without making the heading taller. */
+.ui-hint-button::after {
+  content: "";
+  position: absolute;
+  inset: -14px;
+}
+
+.ui-hint-explanation {
+  z-index: 20;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--ui-motion-base) var(--ui-ease-standard);
+}
+
+.ui-hint-explanation[data-ui-hint-open="true"],
+.ui-hint:has(.ui-hint-button:focus-visible) .ui-hint-explanation {
+  visibility: visible;
+  opacity: 1;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .ui-hint:has(.ui-hint-button:hover) .ui-hint-explanation,
+  .ui-hint-explanation:hover {
+    visibility: visible;
+    opacity: 1;
+  }
+
   .ui-hover-primary:hover {
     background-color: var(--ui-primary-pressed) !important;
   }
@@ -393,6 +423,7 @@ body {
   .ui-chart-motion,
   .ui-segmented > .ui-segment-indicator,
   .ui-notice,
+  .ui-hint-explanation,
   .ui-skeleton::after,
   [data-ui-press],
   [data-ui-press]:active,

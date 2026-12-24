@@ -10,17 +10,21 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Numeric.Natural (Natural)
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Domain.Period (
+    Cadence (..),
     atIndex,
     lastMaybe,
     maximumMaybe,
     minimumMaybe,
+    mkMonthOfYear,
     monthKey,
     monthPeriod,
     monthStart,
     parseYearMonth,
+    periodContaining,
     reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
@@ -50,6 +54,10 @@ periodSpec =
             [ testProperty
                 "start, end and key are consistent with the input day"
                 monthPeriodConsistent
+            ]
+        , testGroup
+            "periodContaining"
+            [ testCase "a fiscal year is named after the year it starts in" fiscalYearIsNamedByStart
             ]
         , testGroup
             "takeLast"
@@ -217,3 +225,13 @@ minimumMaybeIsBound =
             Just result -> do
                 assert (result `elem` xs)
                 assert (all (>= result) xs)
+
+fiscalYearIsNamedByStart :: Assertion
+fiscalYearIsNamedByStart =
+    assertEqual
+        "February belongs to the year that started in April"
+        (Just "2023")
+        (yearKey <$> mkMonthOfYear 4)
+  where
+    yearKey april =
+        reportPeriodKey (periodContaining (EveryFiscalYear april) (fromGregorian 2024 2 10))

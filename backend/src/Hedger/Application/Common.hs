@@ -2,31 +2,45 @@ module Hedger.Application.Common (
     SnapshotMetadata (..),
     SnapshotFreshness (..),
     metadataFor,
-    AccountTypeClassifier,
-    accountTypeClassifier,
+    LedgerClassifier (..),
+    ledgerClassifier,
 ) where
 
 import Data.Text (Text)
+import Data.Time (Day)
 
-import Hledger.Data.AccountName qualified as HledgerAccountName
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Application.AppM (SnapshotContext (..), SnapshotFreshness (..))
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Application.AppM (
+    SnapshotContext (..),
+    SnapshotFreshness (..),
+    publishedRevision,
+ )
+import Hedger.Domain.ActivityEvent (activityLabelsFor)
+import Hedger.Domain.Snapshot (accountTypeOf, throughDay)
+import Hedger.Domain.Transaction (TransactionClassification, classificationFor)
 
-{- | Classify an account name into its hledger 'Hledger.AccountType', honouring
-both explicit journal @type:@ declarations and hledger's built-in regex
-inference for common top-level account names. This is the single source of
-truth for account-type classification across the API surface.
--}
-type AccountTypeClassifier = Text -> Maybe Hledger.AccountType
+-- | What the ledger's own account types say about its accounts and transactions.
+data LedgerClassifier = LedgerClassifier
+    { accountType :: Text -> Maybe Hledger.AccountType
+    , classification :: Hledger.Transaction -> TransactionClassification
+    , effects :: Hledger.Transaction -> [Text]
+    }
 
-accountTypeClassifier :: Hledger.Journal -> AccountTypeClassifier
-accountTypeClassifier journal = HledgerAccountName.accountNameType journal.jaccounttypes
+ledgerClassifier :: SnapshotContext -> LedgerClassifier
+ledgerClassifier context =
+    LedgerClassifier
+        { accountType = accountTypeOf snapshot
+        , classification = classificationFor snapshot
+        , effects = activityLabelsFor snapshot
+        }
+  where
+    snapshot = throughDay context.asOfDay context.snapshot
 
 data SnapshotMetadata = SnapshotMetadata
     { ledgerId :: Text
     , revision :: Text
+    , asOfDay :: Day
     , freshness :: SnapshotFreshness
     }
 
@@ -34,6 +48,7 @@ metadataFor :: SnapshotContext -> SnapshotMetadata
 metadataFor context =
     SnapshotMetadata
         { ledgerId = context.ledgerId
-        , revision = context.snapshot.revision
+        , revision = publishedRevision context.asOfDay context.snapshot
+        , asOfDay = context.asOfDay
         , freshness = context.freshness
         }

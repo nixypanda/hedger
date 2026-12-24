@@ -2,9 +2,12 @@ module Hedger.TestHelpers (
     configuration,
     loadedStore,
     withTemporaryJournal,
+    withTemporaryDirectory,
     getJson,
     postJson,
     sumQuantities,
+    lastEntryDay,
+    fixedToday,
 ) where
 
 import Control.Exception (bracket)
@@ -16,6 +19,7 @@ import Data.Either (isRight)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Time (Day, fromGregorian)
 import Network.HTTP.Types (hContentType, methodGet, methodPost)
 import Network.Wai qualified as Wai
 import Network.Wai.Test (
@@ -43,6 +47,7 @@ import Hedger.Domain.Investment (
  )
 import Hedger.Domain.NetWorth (BreakdownItem (..))
 import Hedger.Domain.Period (mkMonthOfYear)
+import Hedger.Domain.Snapshot (Snapshot, asOf)
 import Hedger.Infrastructure.SnapshotStore (SnapshotStore, newSnapshotStore, reloadSnapshot)
 
 configuration :: Config
@@ -93,6 +98,20 @@ withTemporaryJournal action = do
             action (Text.pack path)
         )
 
+{- | Uniquely named, so that suites running at the same time cannot delete each
+other's files.
+-}
+withTemporaryDirectory :: String -> (FilePath -> IO a) -> IO a
+withTemporaryDirectory label = bracket acquire Directory.removeDirectoryRecursive
+  where
+    acquire = do
+        base <- Directory.getTemporaryDirectory
+        (directory, handle) <- openTempFile base label
+        hClose handle
+        Directory.removeFile directory
+        Directory.createDirectory directory
+        pure directory
+
 getJson :: ByteString.ByteString -> Wai.Application -> IO (Maybe Value, SResponse)
 getJson path app = do
     response <-
@@ -121,3 +140,10 @@ change the total.
 -}
 sumQuantities :: [BreakdownItem] -> Decimal
 sumQuantities = sum . fmap (.quantity)
+
+-- | The as-of day once every entry of the ledger lies in the past.
+lastEntryDay :: Snapshot -> Day
+lastEntryDay = asOf (fromGregorian 9999 12 31)
+
+fixedToday :: IO Day
+fixedToday = pure (fromGregorian 2026 12 24)

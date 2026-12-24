@@ -402,9 +402,9 @@ refreshLedger ledgerId model =
             model.pageEpoch + 1
 
         ( pageModel, pageCmd, outMsg ) =
-            Page.init
+            Page.refresh
                 (pageContext model.route model.env ledgerId (modelLedgers model))
-                (Just model.page)
+                model.page
 
         ( finalModel, outCmd ) =
             applyPageOutMsg outMsg

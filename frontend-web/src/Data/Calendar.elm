@@ -1,7 +1,5 @@
 module Data.Calendar exposing
     ( daysInMonth
-    , fiscalPeriodForMonth
-    , fiscalPeriodLabel
     , monthCells
     , monthWeeks
     , periodLabel
@@ -41,36 +39,6 @@ shiftMonth offset period =
                     modBy 12 zeroBased + 1
             in
             monthKey nextYear nextMonth
-
-        Nothing ->
-            period
-
-
-fiscalPeriodForMonth : Int -> String -> String
-fiscalPeriodForMonth fiscalStart period =
-    case parseMonth period of
-        Just ( year, month ) ->
-            monthKey
-                (if month >= fiscalStart then
-                    year
-
-                 else
-                    year - 1
-                )
-                fiscalStart
-
-        Nothing ->
-            period
-
-
-fiscalPeriodLabel : String -> String
-fiscalPeriodLabel period =
-    case parseMonth period of
-        Just ( year, _ ) ->
-            "FY "
-                ++ String.fromInt year
-                ++ "–"
-                ++ String.right 2 (String.fromInt (year + 1))
 
         Nothing ->
             period

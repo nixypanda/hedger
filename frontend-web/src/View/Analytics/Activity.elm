@@ -1,6 +1,7 @@
 module View.Analytics.Activity exposing
     ( activityMonth
     , activityYear
+    , noActivity
     )
 
 import Data.ActivityCalendar as ActivityCalendar
@@ -146,6 +147,20 @@ activityMonth theme config =
         ]
 
 
+{-| The card for a report that has no period to show.
+-}
+noActivity : Theme -> String -> Element msg
+noActivity theme title =
+    Surface.cardWith
+        [ Element.width (Element.fillPortion Tokens.layoutPortionSingle)
+        , Element.alignTop
+        ]
+        theme
+        [ Typography.cardTitle theme title
+        , Typography.mutedBody theme "No data"
+        ]
+
+
 dayKey : String -> Int -> String
 dayKey period day =
     period ++ "-" ++ String.padLeft 2 '0' (String.fromInt day)
@@ -271,6 +286,7 @@ activityCategories : ActivityResponse -> List BreakdownItem
 activityCategories response =
     response.buckets
         |> List.concatMap .categories
+        |> List.filter (.quantity >> Decimal.toFloat >> (<) 0)
         |> List.foldl addCategoryTotal []
         |> List.sortBy (Tuple.first >> negate)
         |> List.map Tuple.second
@@ -288,7 +304,7 @@ addCategoryTotal : BreakdownItem -> List ( Float, BreakdownItem ) -> List ( Floa
 addCategoryTotal category totals =
     let
         amount =
-            abs (Decimal.toFloat category.quantity)
+            Decimal.toFloat category.quantity
 
         isSameAccount ( _, item ) =
             item.account == category.account

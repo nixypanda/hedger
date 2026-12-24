@@ -11,6 +11,7 @@
   directory,
   filepath,
   fsnotify,
+  Glob,
   hedgehog,
   hledger-lib,
   http-types,
@@ -56,6 +57,7 @@ mkDerivation {
     directory
     filepath
     fsnotify
+    Glob
     hledger-lib
     http-types
     math-functions

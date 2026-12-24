@@ -73,12 +73,12 @@ isJson response =
 
 chooseRequestId :: Maybe ByteString.ByteString -> IO Text
 chooseRequestId supplied =
-    maybe generateRequestId pure (fmap Text.decodeUtf8 (supplied >>= validRequestId))
+    maybe generateRequestId pure (supplied >>= validRequestId)
 
-validRequestId :: ByteString.ByteString -> Maybe ByteString.ByteString
+validRequestId :: ByteString.ByteString -> Maybe Text
 validRequestId raw
-    | not (ByteString.null raw) = Just raw
-    | otherwise = Nothing
+    | ByteString.null raw = Nothing
+    | otherwise = either (const Nothing) Just (Text.decodeUtf8' raw)
 
 generateRequestId :: IO Text
 generateRequestId = UUID.toText <$> UUID.nextRandom

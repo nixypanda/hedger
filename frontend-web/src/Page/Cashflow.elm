@@ -83,7 +83,7 @@ update msg (Model data) =
         Refresh ->
             let
                 ( analysis, effects ) =
-                    Analysis.requestReport
+                    Analysis.refresh
                         (analysisContext data.appliedQuery)
                         data.analysis
             in
@@ -212,14 +212,15 @@ analysisConfig =
 analysisReport : Analytics.CashflowResponse -> Analysis.Report
 analysisReport response =
     { displayCommodity = response.displayCommodity
+    , asOf = response.metadata.asOf
     , timeline =
         if response.timelineAvailable then
             Analysis.TimelineAvailable response.timeline
 
         else
             Analysis.TimelineUnavailable
-                ("Cashflow is unavailable because at least one participating amount "
-                    ++ "cannot be converted to the display commodity."
+                ("There is no cashflow to show because none of the income or expenses "
+                    ++ "can be converted to the display commodity."
                 )
                 response.timeline
     , positiveBreakdown = response.incomeBreakdown

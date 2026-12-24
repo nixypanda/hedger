@@ -45,6 +45,7 @@ library
     Hedger.Application.Common
     Hedger.Application.Events
     Hedger.Application.Internal.Cursor
+    Hedger.Application.Granularity
     Hedger.Application.Investments
     Hedger.Application.System
     Hedger.Application.TransactionQuery
@@ -57,9 +58,14 @@ library
     Hedger.Domain.Error
     Hedger.Domain.Internal.Account
     Hedger.Domain.Internal.Cashflow
+    Hedger.Domain.Internal.Currency
     Hedger.Domain.Internal.InvestmentPerformance
     Hedger.Domain.Internal.NetWorth
+    Hedger.Domain.Internal.PortfolioHistory
+    Hedger.Domain.Internal.Position
     Hedger.Domain.Internal.Transaction
+    Hedger.Domain.Internal.TransactionEffects
+    Hedger.Domain.Internal.Worth
     Hedger.Domain.Investment
     Hedger.Domain.InvestmentPerformance
     Hedger.Domain.NetWorth
@@ -68,6 +74,7 @@ library
     Hedger.Domain.Transaction
     Hedger.Domain.Valuation
     Hedger.Domain.Xirr
+    Hedger.Infrastructure.JournalIncludes
     Hedger.Infrastructure.JournalWatcher
     Hedger.Infrastructure.SnapshotStore
     Hedger.Interface.HTTP.API
@@ -89,6 +96,7 @@ library
 
   hs-source-dirs: src
   build-depends:
+    Glob >=0.10 && <0.11,
     aeson >=2.2 && <2.3,
     async >=2.2 && <2.3,
     base >=4.18 && <5,
@@ -143,8 +151,10 @@ test-suite hedger-backend-test
     Hedger.Application.EventsSpec
     Hedger.Application.TransactionQuerySpec
     Hedger.Domain.AccountSpec
+    Hedger.Domain.ActivityEventSpec
     Hedger.Domain.ActivitySpec
     Hedger.Domain.CashflowSpec
+    Hedger.Domain.InvestmentPerformanceLawsSpec
     Hedger.Domain.InvestmentPerformanceSpec
     Hedger.Domain.InvestmentSpec
     Hedger.Domain.NetWorthSpec
@@ -154,6 +164,8 @@ test-suite hedger-backend-test
     Hedger.Domain.ValuationSpec
     Hedger.Domain.XirrSpec
     Hedger.Generators
+    Hedger.Application.AccountRegisterQuerySpec
+    Hedger.Application.AnalyticsSpec
     Hedger.Application.Internal.CursorSpec
     Hedger.Infrastructure.JournalWatcherSpec
     Hedger.Infrastructure.SnapshotStoreSpec

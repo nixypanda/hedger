@@ -213,7 +213,7 @@ categoryRingSegments theme tone categories highlighted bucket =
 
                     else
                         Color.withAlpha 0.14 baseColor
-                , value = abs (Decimal.toFloat category.quantity)
+                , value = Decimal.toFloat category.quantity
                 }
             )
 
@@ -224,10 +224,27 @@ ringEmptyColor theme tone bucket segments =
         theme.stale
 
     else if List.all (\segment -> segment.value <= 0) segments then
-        theme.primary
+        if isFlowBucket bucket && Decimal.toFloat bucket.total < 0 then
+            flowMovementColors theme tone |> Tuple.second
+
+        else
+            theme.primary
 
     else
         ringAccent theme tone bucket
+
+
+isFlowBucket : ActivityBucket -> Bool
+isFlowBucket bucket =
+    case bucket.movement of
+        IncomeMovements _ ->
+            True
+
+        ExpenseMovements _ ->
+            True
+
+        _ ->
+            False
 
 
 categoryIndex : String -> List BreakdownItem -> Int

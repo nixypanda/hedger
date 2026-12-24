@@ -2,36 +2,36 @@ module Hedger.Domain.InvestmentPerformance (
     -- * Value objects
     InvestmentCompleteness (..),
     InvestmentSummary,
+    isInvested,
     summaryMarketValue,
     summaryPurchaseCost,
+    summaryRetainedIncome,
     summaryGainLoss,
-    summaryXirr,
     summaryAttributedIncome,
     summaryRealisedGain,
+    summaryFees,
+    summaryNetContribution,
     summaryTotalProfit,
+    summaryXirr,
     summaryWarnings,
     summaryCompleteness,
     InvestmentWarning (..),
     WarningKind (..),
+    InvestmentRow (..),
     InvestmentPerformanceContext,
 
     -- * Performance calculation
     prepareInvestmentPerformance,
     summaryAtPrepared,
     summariesAtPrepared,
-    summariesAtScopesPrepared,
-    summaryAt,
-    investmentSummaryAt,
+    summaryRowsAt,
 
     -- * Ledger policies and derivations
     validateScope,
-    isInvestmentAccount,
     investmentAccountsAt,
-    investmentDataTransactions,
-    immediateChildren,
     childrenOf,
+    firstInvestmentDay,
     reportPeriods,
-    externalCashFlowsAt,
 ) where
 
 import Hedger.Domain.Internal.InvestmentPerformance

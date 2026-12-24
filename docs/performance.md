@@ -29,12 +29,11 @@ Benchmark groups cover:
 
 - `parse` — journal load and force.
 - `query` — account and boolean hledger-query matching with pagination.
-- `investments` — current summary, drill-down (current and retained singular
-  oracle), and 24-period monthly summaries.
+- `investments` — current summary, drill-down, and 24-period monthly summaries. Each
+  reads the whole history first.
 - `application` — the complete in-memory investments use case.
-- `investment-parts` — context preparation, timeline holdings, scope scans,
-  holdings, retained performance, attribution, external cash flows, and one XIRR
-  solve.
+- `investment-parts` — the pass over the transactions, the accounts of the portfolio,
+  and one XIRR solve.
 - `analytics` — net worth, cashflow, and asset/liability activity.
 - `cashflow-parts` and `networth-parts` — the individual reports, including the
   retained strict-current-balance oracles.
@@ -82,45 +81,28 @@ These rules were each learned the hard way.
 
 ## Reference numbers
 
-Directed before/after of the request-local optimization phase, at the two
-fixture sizes:
+At the two fixture sizes, before and after the investments, net worth, and cashflow
+calculations were rewritten:
 
-| Fixture | Operation | Baseline | Now |
-|---------|-----------|---------:|----:|
-| 5,000 | Net worth | ~315 ms | ~201 ms |
-| 5,000 | Cashflow | ~39 ms | ~32 ms |
-| 5,000 | Investment monthly history, 24 periods | ~3.85 s | ~340 ms |
-| 5,000 | Investment latest-date drill-down | ~582 ms | ~291 ms |
-| 5,000 | Complete investments use case | — | ~677 ms |
-| 50,000 | Net worth | ~1.63 s | ~741 ms |
-| 50,000 | Cashflow | ~283 ms | ~196 ms |
-| 50,000 | Investment monthly history, 24 periods | >45 s, timed out | ~2.72 s |
-| 50,000 | Investment latest-date drill-down | ~6.01 s | ~2.86 s |
-| 50,000 | Complete investments use case | — | ~5.27 s |
+| Fixture | Operation | Before | Now |
+|---------|-----------|-------:|----:|
+| 5,000 | Net worth | 55 ms | 29 ms |
+| 5,000 | Cashflow | 12 ms | 9 ms |
+| 5,000 | Investment monthly history, 24 periods | 192 ms | 53 ms |
+| 5,000 | Investment latest-date drill-down | 86 ms | 53 ms |
+| 5,000 | Complete investments use case | 273 ms | 57 ms |
+| 50,000 | Net worth | 251 ms | 156 ms |
+| 50,000 | Cashflow | 116 ms | 82 ms |
+| 50,000 | Investment monthly history, 24 periods | 1.87 s | 452 ms |
+| 50,000 | Investment latest-date drill-down | 890 ms | 492 ms |
+| 50,000 | Complete investments use case | 2.69 s | 504 ms |
 
-### Stage attribution at 50,000 transactions
+### Where the investments time goes
 
-| Stage | Time | Allocated |
-|-------|-----:|----------:|
-| Prepare historical-cost context and sorted transactions | ~272 ms | 527 MB |
-| Timeline market holdings report | ~314 ms | 769 MB |
-| Timeline historical-cost holdings report | ~393 ms | 769 MB |
-| Timeline scope scan | ~1.20 s | 3.6 GB |
-| One XIRR solve | ~42 ms | 15 MB |
-| Latest drill-down multi-scope scan, before relevance guard | ~2.73 s | 8.4 GB |
-| Latest drill-down multi-scope scan, after relevance guard | ~1.64 s | 5.1 GB |
-
-This table is the input to the caching design: it lists the folds a cache would
-checkpoint.
-
-### Why net worth costs about 3.8x cashflow
-
-A 2x2 probe over `{balance accounts, flow accounts} x {Historical+AtEnd,
-PerPeriod+AtThen}` shows the account set is irrelevant (268 vs 257 ms at fixed
-mode) while the mode is the whole story (~1.9x time). Net worth runs two passes
-to cashflow's one because `CalcGain` cannot share a pass, giving 2 x 1.9 = 3.8x.
-Net worth has no valuation or consolidation win left; its remaining cost is two
-full-journal cumulative passes.
+At 50,000 transactions, reading them once into positions and figures takes about 390 ms
+of the 504 ms. Everything after that reads the result: all rows and the 24-period
+timeline together cost little more than 100 ms, most of it spent solving for rates. A cache should therefore hold the history for a journal
+revision and display commodity; the figures of a scope or day need none.
 
 ## hledger facts learned the hard way
 
@@ -131,21 +113,15 @@ full-journal cumulative passes.
 - **A multi-balance totals row is the root account's inclusive balance**, not
   the sum of the displayed rows. On a consolidated report it spans both sides and
   is useless per side, so per-side totals are the sum of retained rows.
-- **`CalcGain` is not a different accumulation but a different valuation
-  function**, so it cannot share a pass with `CalcChange`. Deriving it as market
-  value minus cost would need two reports anyway.
 - **`AtEnd` is much cheaper than `AtThen`.** Valuing each accumulated column
   after the sum beat valuing every posting individually by 2.4x (727 ms vs
   ~303 ms at 50,000).
-- **The periodic window is truncated at the latest journal date**, and price
-  directives after that date are excluded from the report journal, so `AtEnd` of
-  the final interval and `AtDate latestJournalDate` resolve the same price.
+- **The periodic window ends at the reporting date** (`Snapshot.asOf`). Later
+  postings and price directives are excluded from the report journal, because
+  hledger extends the final interval to its boundary and would count them. `AtEnd`
+  of the final interval and `AtDate asOf` therefore resolve the same price.
 - **The XIRR solver evaluates NPV at 1025 fixed grid points per solve.** Hoisting
   per-evaluation constants took one solve from ~394 ms to ~43 ms at 50,000 flows.
-- **A deliberate date-ordering divergence.** The multi-scope sweep sorts
-  transactions by date, so external cash flows come out date-ordered rather than
-  in journal parse order. This is unobservable because the only consumer,
-  `Xirr.xirr`, groups flows by day before solving.
 
 ## What did not work
 
@@ -218,33 +194,20 @@ periodic total directly collapses strict-KPI into lenient-KPI, because
 `reportTotals` returns a partial sum plus a `missing` set where
 `currentReportValue` returns `Nothing` for any unconvertible commodity.
 
-### Algebraic XIRR grid sharing is not numerically safe
+### Sharing the XIRR grid needs the right anchor
 
-Sharing grid evaluations across the 24 nested prefixes would remove most of the
-remaining ~1 s of XIRR work, but the clean formulation reintroduces intermediates
-on the order of `exp(690)`, which overflow to infinity where the current code
-stays finite. That would change `AmbiguousRates` and `NoConvergentRate` outcomes
-on exactly the cases `investment-ambiguous-xirr.journal` exists to pin. Only the
-`logRate >= 0` half of the grid shares safely. Caching a solved rate per
-checkpointed period removes the same cost without touching the solver.
-
-### The whole-revision invalidation objection was wrong
-
-An earlier assessment rejected incremental recomputation because the snapshot
-revision is an MD5 over journal file contents and so offers no delta. That
-premise is right but the conclusion is wrong: the fix is to stop using a
-whole-journal hash as the invalidation key and use a per-period prefix hash chain
-instead. The surviving constraint is that a price directive inserted with a
-historical date invalidates every column from that date forward, so the chain
-must hash price directives by directive date alongside transactions.
+The 24 rates of a timeline come from nested prefixes of the same flows, so one pass per
+grid point can serve all of them (`Xirr.xirrsOn`). Discounting every flow to the first
+day fails for negative rates: factors on the order of `exp(690)` overflow where the
+single solve stays finite. For those rates the running total is instead moved forward to
+each flow's day, which keeps every factor at most one. The brackets found that way are
+confirmed with the single solve's own NPV before they are refined.
 
 ## The 200 ms target and caching
 
-The request-local phase is complete and cannot reach a 200 ms cold target: each
-of the two investment timeline holdings reports independently exceeds 300 ms,
-before the 1.20 s scope scan and roughly one second of XIRR work, and net worth
-has two full-journal passes left. What remains is that the app recomputes
-immutable history on every request and every journal edit.
+At 50,000 transactions only net worth and cashflow are within 200 ms on a cold request.
+Investments take about 500 ms and the account register about as long. What remains is
+that the app recomputes immutable history on every request and every journal edit.
 
 Every expensive computation is a left fold over date-sorted entries snapshotted
 at period ends, and historical snapshots are immutable under append of both

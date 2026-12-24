@@ -13,6 +13,7 @@ module Component.Analysis exposing
     , controlsView
     , init
     , queryChanged
+    , refresh
     , reportFailed
     , reportLoaded
     , reportRequest
@@ -32,9 +33,11 @@ import Data.Analytics as Analytics
         , TimelinePoint
         )
 import Data.Calendar as Calendar
+import Data.Date exposing (Date)
 import Data.Granularity exposing (Granularity(..))
-import Data.Time as Time exposing (Depth(..), FiscalYearStartMonth(..), Month(..), Period(..))
-import Data.Transaction exposing (Transaction)
+import Data.PeriodLabel as PeriodLabel
+import Data.Time as Time exposing (Depth(..), Month(..), Period(..))
+import Data.Transaction as Transaction exposing (Transaction)
 import Element exposing (Element)
 import Html.Attributes as Attr
 import Ui.Chip as Chip
@@ -72,12 +75,11 @@ type alias ModelData =
     , previousPeriodNudge : Int
     , nextPeriodNudge : Int
     , calendarMonth : Maybe Month
-    , latestActivityMonth : Maybe Month
+    , asOf : Maybe Date
     , timeline : List TimelinePoint
     , positive : SideState
     , negative : SideState
     , mode : Mode
-    , fiscalYearStartMonth : FiscalYearStartMonth
     , nextRequestToken : Int
     , activeReportToken : Maybe Int
     }
@@ -112,6 +114,7 @@ type Timeline
 
 type alias Report =
     { displayCommodity : String
+    , asOf : Maybe Date
     , timeline : Timeline
     , positiveBreakdown : CategoryBreakdown
     , negativeBreakdown : CategoryBreakdown
@@ -164,12 +167,11 @@ init =
         , previousPeriodNudge = 0
         , nextPeriodNudge = 0
         , calendarMonth = Nothing
-        , latestActivityMonth = Nothing
+        , asOf = Nothing
         , timeline = []
         , positive = initialSide
         , negative = initialSide
         , mode = Exploring Nothing
-        , fiscalYearStartMonth = FiscalYearStartMonth 4
         , nextRequestToken = 0
         , activeReportToken = Nothing
         }
@@ -238,12 +240,7 @@ update context msg (Model data) =
                 ( Just selectedPeriod, Just point ) ->
                     let
                         selectedMonth =
-                            calendarMonthForPeriod
-                                data.fiscalYearStartMonth
-                                data.granularity
-                                selectedPeriod
-                                point
-                                |> Just
+                            Just (Time.monthFromDate point.startDate)
 
                         next =
                             selectPeriod selectedPeriod selectedMonth data
@@ -270,14 +267,7 @@ update context msg (Model data) =
                                 Just period ->
                                     selectPeriod
                                         period
-                                        (Just
-                                            (calendarMonthForPeriod
-                                                data.fiscalYearStartMonth
-                                                data.granularity
-                                                period
-                                                point
-                                            )
-                                        )
+                                        (Just (Time.monthFromDate point.startDate))
                                         data
                                         |> withReportAndActivities context
 
@@ -397,20 +387,10 @@ update context msg (Model data) =
 
                                     Err error ->
                                         ActivityFailed error stale
-
-                            fiscalYearStartMonth =
-                                result
-                                    |> Result.toMaybe
-                                    |> Maybe.andThen
-                                        (Time.fiscalYearStartMonthFromInt
-                                            << .fiscalYearStartMonth
-                                        )
-                                    |> Maybe.withDefault data.fiscalYearStartMonth
                         in
                         ( Model
-                            (setSide side
-                                { sideState | activity = remote }
-                                { data | fiscalYearStartMonth = fiscalYearStartMonth }
+                            (setSide side { sideState | activity = remote } data
+                                |> refreshSelection side sideState.activity remote
                             )
                         , []
                         )
@@ -495,14 +475,19 @@ reportLoaded token context report (Model data) =
             points =
                 timelinePoints report.timeline
 
+            -- The report may have been asked for the latest period, so only the
+            -- report knows which one it describes.
+            reportedPeriod =
+                periodFromString data.granularity report.positiveBreakdown.period
+                    |> orElse data.period
+
             period =
-                syncedPeriod data.period points data.granularity
+                syncedPeriod reportedPeriod points data.granularity
 
             pointMonth =
-                Maybe.map2
-                    (calendarMonthForPeriod data.fiscalYearStartMonth data.granularity)
-                    period
-                    (period |> Maybe.andThen (Time.periodToString >> pointFor points))
+                period
+                    |> Maybe.andThen (Time.periodToString >> pointFor points)
+                    |> Maybe.map (.startDate >> Time.monthFromDate)
 
             requestedMonth =
                 if period == data.period then
@@ -512,21 +497,7 @@ reportLoaded token context report (Model data) =
                     Nothing
 
             calendarMonth =
-                requestedMonth
-                    |> orElse pointMonth
-                    |> orElse (Just (Month { year = 1970, month = 1 }))
-
-            latestActivityMonth =
-                if data.granularity == Monthly then
-                    case List.reverse points |> List.head of
-                        Just point ->
-                            Just (Time.monthFromDate point.startDate)
-
-                        Nothing ->
-                            data.latestActivityMonth
-
-                else
-                    data.latestActivityMonth
+                requestedMonth |> orElse pointMonth
 
             next =
                 { data
@@ -535,11 +506,31 @@ reportLoaded token context report (Model data) =
                     , previousPeriodNudge = 0
                     , nextPeriodNudge = 0
                     , calendarMonth = calendarMonth
-                    , latestActivityMonth = latestActivityMonth
+                    , asOf = report.asOf
                     , activeReportToken = Nothing
                 }
         in
-        Just (withActivities context next)
+        if calendarMonth == Nothing then
+            Just ( Model (withoutActivities next), [] )
+
+        else
+            Just (withActivities context next)
+
+
+{-| Without a period there is no activity to ask for, so nothing would ever
+replace the activities that are still loading or shown from before.
+-}
+withoutActivities : ModelData -> ModelData
+withoutActivities data =
+    let
+        cleared sideState =
+            { sideState | activity = ActivityNotRequested, selectedYearBucket = Nothing }
+    in
+    { data
+        | positive = cleared data.positive
+        , negative = cleared data.negative
+        , mode = Exploring Nothing
+    }
 
 
 reportFailed : Int -> Model -> Maybe Model
@@ -553,14 +544,35 @@ reportFailed token (Model data) =
 
 reportRequest : String -> Model -> AnalyticsApi.AnalyticsRequest
 reportRequest query (Model data) =
+    let
+        period =
+            if followsLatest data then
+                Nothing
+
+            else
+                Maybe.map Time.periodToString data.period
+    in
     { query = query
     , granularity = data.granularity
     , displayCommodity = Nothing
-    , positivePeriod = Maybe.map Time.periodToString data.period
-    , negativePeriod = Maybe.map Time.periodToString data.period
+    , positivePeriod = period
+    , negativePeriod = period
     , positiveDepth = Time.depthValue data.depth
     , negativeDepth = Time.depthValue data.depth
     }
+
+
+{-| Whoever looks at the latest period wants whatever is latest after a reload.
+An open transaction stays put, because moving on would take it off the screen.
+-}
+followsLatest : ModelData -> Bool
+followsLatest data =
+    case data.mode of
+        Exploring _ ->
+            data.period == latestPeriod data.granularity data.timeline
+
+        ViewingTransaction _ _ ->
+            False
 
 
 withReport : Context -> ModelData -> ( Model, List Effect )
@@ -578,6 +590,20 @@ withReport context data =
 requestReport : Context -> Model -> ( Model, List Effect )
 requestReport context (Model data) =
     withReport context data
+
+
+{-| Ask for everything on screen again without changing what is selected. A live
+reload drops the responses still on their way, so activities that were loading
+are requested here as well: waiting for the report would leave them loading
+forever if it failed.
+-}
+refresh : Context -> Model -> ( Model, List Effect )
+refresh context (Model data) =
+    if List.any (.activity >> activityLoading) [ data.positive, data.negative ] then
+        withReportAndActivities context data
+
+    else
+        withReport context data
 
 
 withReportAndActivities : Context -> ModelData -> ( Model, List Effect )
@@ -629,14 +655,7 @@ activityRequest context side data =
             (\month ->
                 { kind = (sideConfigFor side context.config).activityKind
                 , range = activityRange data.granularity
-                , period =
-                    if activityRange data.granularity == MonthActivity then
-                        Time.monthToString month
-
-                    else
-                        Calendar.fiscalPeriodForMonth
-                            (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
-                            (Time.monthToString month)
+                , period = Time.monthToString month
                 , query = context.query
                 , displayCommodity = Nothing
                 , depth = Time.depthValue data.depth
@@ -915,17 +934,24 @@ selectedPeriodLabel data =
         Monthly ->
             data.period
                 |> Maybe.map (Time.periodToString >> Calendar.periodLabel Monthly)
-                |> Maybe.withDefault "Loading…"
+                |> Maybe.withDefault (missingPeriodLabel data)
 
         Yearly ->
             data.calendarMonth
-                |> Maybe.map
-                    (Time.monthToString
-                        >> Calendar.fiscalPeriodForMonth
-                            (Time.fiscalYearStartMonthValue data.fiscalYearStartMonth)
-                        >> Calendar.fiscalPeriodLabel
-                    )
-                |> Maybe.withDefault "Loading…"
+                |> Maybe.map (PeriodLabel.yearTitle data.asOf)
+                |> Maybe.withDefault (missingPeriodLabel data)
+
+
+missingPeriodLabel : ModelData -> String
+missingPeriodLabel data =
+    if data.activeReportToken /= Nothing then
+        "Loading…"
+
+    else if List.isEmpty data.timeline then
+        "No data"
+
+    else
+        "Unavailable"
 
 
 periodNudge : Int -> ModelData -> Maybe Int
@@ -952,6 +978,7 @@ timelineView theme chartWidth config report data =
                 [ Typography.cardTitle theme config.timelineTitle
                 , Timeline.positiveNegativeTimelineChart theme
                     { commodity = report.displayCommodity
+                    , asOf = report.asOf
                     , points = points
                     , selected = Maybe.map Time.periodToString data.period
                     , onSelect = TimelineSelected
@@ -1201,37 +1228,21 @@ legendCapacity viewport =
         4
 
 
+{-| How many months of the selected year have begun, so that its skeleton has as
+many rings as the year will.
+-}
 yearLoadingMonths : ModelData -> Int
 yearLoadingMonths data =
-    case latestYearActivityMonth data of
-        Just (Month latest) ->
+    case ( data.calendarMonth, data.asOf ) of
+        ( Just (Month start), Just asOf ) ->
             let
-                startMonth =
-                    Time.fiscalYearStartMonthValue data.fiscalYearStartMonth
-
-                monthsSinceStart =
-                    if latest.month >= startMonth then
-                        latest.month - startMonth + 1
-
-                    else
-                        latest.month + 13 - startMonth
+                (Month latest) =
+                    Time.monthFromDate asOf
             in
-            clamp 1 12 monthsSinceStart
+            clamp 1 12 ((latest.year - start.year) * 12 + latest.month - start.month + 1)
 
-        Nothing ->
+        _ ->
             12
-
-
-latestYearActivityMonth : ModelData -> Maybe Month
-latestYearActivityMonth data =
-    case data.latestActivityMonth of
-        Just month ->
-            Just month
-
-        Nothing ->
-            List.reverse data.timeline
-                |> List.head
-                |> Maybe.map (.startDate >> Time.monthFromDate)
 
 
 activityView :
@@ -1245,17 +1256,64 @@ activityView :
     -> ModelData
     -> Element Msg
 activityView theme columns maxLegendItems granularity config side commodity data =
+    case ( data.calendarMonth, (sideFor side data).activity ) of
+        ( Just month, _ ) ->
+            activityViewFor theme
+                columns
+                maxLegendItems
+                granularity
+                config
+                side
+                commodity
+                data
+                month
+
+        ( Nothing, ActivityNotRequested ) ->
+            Activity.noActivity theme (activityTitle granularity config)
+
+        ( Nothing, _ ) ->
+            Skeleton.activityCard theme maxLegendItems (activityTitle granularity config)
+
+
+activityTitle : Granularity -> SideConfig -> String
+activityTitle granularity config =
+    case granularity of
+        Monthly ->
+            config.monthActivityTitle
+
+        Yearly ->
+            config.yearActivityTitle
+
+
+activityViewFor :
+    Theme
+    -> Int
+    -> Int
+    -> Granularity
+    -> SideConfig
+    -> Side
+    -> String
+    -> ModelData
+    -> Month
+    -> Element Msg
+activityViewFor theme columns maxLegendItems granularity config side commodity data calendarMonth =
     let
         sideState =
             sideFor side data
 
-        loading =
-            activityLoading sideState.activity
-
         month =
-            data.calendarMonth
-                |> Maybe.map Time.monthToString
-                |> Maybe.withDefault "1970-01"
+            Time.monthToString calendarMonth
+
+        showsFiscalYear response =
+            response.range == YearActivity && response.period == month
+
+        loadingAnotherYear =
+            activityLoading sideState.activity
+                && not
+                    (activityValue sideState.activity
+                        |> Maybe.map showsFiscalYear
+                        |> Maybe.withDefault False
+                    )
     in
     case granularity of
         Monthly ->
@@ -1287,7 +1345,7 @@ activityView theme columns maxLegendItems granularity config side commodity data
                 , onSelect = YearBucketSelected side
                 , onTransaction = TransactionSelected side
                 , columns = columns
-                , loading = loading
+                , loading = loadingAnotherYear
                 , loadingMonths = yearLoadingMonths data
                 , legendState = sideState.legendState
                 , onLegendToggle = LegendToggled side
@@ -1396,6 +1454,73 @@ selectionFor mode =
             Just selection
 
 
+{-| Selections hold a whole bucket, so a reloaded ledger would otherwise keep
+showing the old transactions of the selected day or month. A response for
+another period says nothing about an open transaction.
+-}
+refreshSelection : Side -> ActivityState -> ActivityState -> ModelData -> ModelData
+refreshSelection side before after data =
+    let
+        buckets =
+            activityBuckets after
+
+        current bucket =
+            case List.filter (.key >> (==) bucket.key) buckets of
+                found :: _ ->
+                    Just found
+
+                [] ->
+                    if List.isEmpty bucket.transactions then
+                        Just bucket
+
+                    else
+                        Nothing
+
+        samePeriod =
+            Maybe.map .period (activityValue before) == Maybe.map .period (activityValue after)
+
+        currentTransaction =
+            Transaction.successor
+                { before = List.concatMap .transactions (activityBuckets before)
+                , after = List.concatMap .transactions buckets
+                }
+
+        sideState =
+            sideFor side data
+
+        mode =
+            case data.mode of
+                Exploring (Just (Selection selectedSide bucket)) ->
+                    if selectedSide == side then
+                        Exploring (current bucket |> Maybe.map (Selection side))
+
+                    else
+                        data.mode
+
+                ViewingTransaction (Selection selectedSide bucket) selectedTransaction ->
+                    if selectedSide == side && samePeriod then
+                        case currentTransaction selectedTransaction of
+                            Just found ->
+                                ViewingTransaction
+                                    (Selection side (current bucket |> Maybe.withDefault bucket))
+                                    found
+
+                            Nothing ->
+                                Exploring (current bucket |> Maybe.map (Selection side))
+
+                    else
+                        data.mode
+
+                Exploring Nothing ->
+                    data.mode
+    in
+    setSide side
+        { sideState
+            | selectedYearBucket = sideState.selectedYearBucket |> Maybe.andThen current
+        }
+        { data | mode = mode }
+
+
 selectedBucketFor : Side -> Mode -> Maybe Analytics.ActivityBucket
 selectedBucketFor side mode =
     case selectionFor mode of
@@ -1424,6 +1549,11 @@ activityValue activity =
 
         ActivityFailed _ stale ->
             stale
+
+
+activityBuckets : ActivityState -> List Analytics.ActivityBucket
+activityBuckets =
+    activityValue >> Maybe.map .buckets >> Maybe.withDefault []
 
 
 activityLoading : ActivityState -> Bool
@@ -1527,24 +1657,6 @@ timelinePointAtOffset granularity offset currentPeriod points =
                         |> List.drop targetIndex
                         |> List.head
             )
-
-
-calendarMonthForPeriod :
-    FiscalYearStartMonth
-    -> Granularity
-    -> Period
-    -> TimelinePoint
-    -> Month
-calendarMonthForPeriod fiscalYearStartMonth granularity period point =
-    case ( granularity, period ) of
-        ( Yearly, YearPeriod year ) ->
-            Month
-                { year = year
-                , month = Time.fiscalYearStartMonthValue fiscalYearStartMonth
-                }
-
-        _ ->
-            Time.monthFromDate point.startDate
 
 
 pointFor : List TimelinePoint -> String -> Maybe TimelinePoint

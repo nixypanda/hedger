@@ -6,16 +6,15 @@ module Hedger.Application.Investments (
     AssetClassAllocation (..),
     InvestmentsReport (..),
     investments,
+    accountLabel,
 ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad.Except (throwError)
 import Control.Monad.Reader (asks)
 import Data.Decimal (Decimal)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NonEmpty
-import Data.Map qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (Day)
@@ -24,26 +23,29 @@ import Hledger.Data.AccountName qualified as HledgerAccountName
 
 import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSnapshot)
 import Hedger.Application.Common (SnapshotMetadata, metadataFor)
+import Hedger.Application.Granularity (Granularity, cadenceFor)
 import Hedger.Config (Config (..))
-import Hedger.Domain.Error (AppError (InternalError))
+import Hedger.Domain.Account (negligibleIn)
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.InvestmentPerformance (
+    InvestmentRow (..),
     InvestmentSummary,
     InvestmentWarning,
     childrenOf,
+    firstInvestmentDay,
     investmentAccountsAt,
-    investmentDataTransactions,
+    isInvested,
     prepareInvestmentPerformance,
     reportPeriods,
     summariesAtPrepared,
-    summariesAtScopesPrepared,
+    summaryAtPrepared,
     summaryMarketValue,
-    summaryPurchaseCost,
+    summaryRowsAt,
     summaryWarnings,
     validateScope,
  )
-import Hedger.Domain.Period (Granularity, epoch, lastMaybe)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Period (lastMaybe)
+import Hedger.Domain.Snapshot (throughDay)
 
 data InvestmentsRequest = InvestmentsRequest
     { granularity :: Granularity
@@ -63,11 +65,10 @@ data InvestmentBreadcrumb = InvestmentBreadcrumb
     }
 
 data InvestmentChild = InvestmentChild
-    { account :: Text
-    , label :: Text
+    { row :: InvestmentRow
     , summary :: InvestmentSummary
     , hasChildren :: Bool
-    , assetClass :: Investment.AssetClass
+    , assetClass :: Maybe Investment.AssetClass
     , allocationPercentage :: Maybe Decimal
     }
 
@@ -81,6 +82,7 @@ data AssetClassAllocation = AssetClassAllocation
 data InvestmentsReport = InvestmentsReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , accountPrefix :: Maybe Text
     , summary :: InvestmentSummary
@@ -100,135 +102,108 @@ investments :: InvestmentsRequest -> AppM InvestmentsReport
 investments request = do
     snapshotContext <- requireSnapshot
     config <- asks (.config)
-    scope <- either throwError pure (validateScope config.investmentMappings request.accountPrefix)
-    let snapshot = snapshotContext.snapshot
-        responseMetadata = metadataFor snapshotContext
+    scope <- either throwError pure (validateScope request.accountPrefix)
+    let latest = snapshotContext.asOfDay
+        cadence = cadenceFor config.fiscalYearStartMonth request.granularity
         commodity = fromMaybe config.defaultDisplayCommodity (request.displayCommodity >>= nonEmpty)
-        latest = fromMaybe epoch snapshot.latestJournalDate
+        negligible = negligibleIn (throughDay latest snapshotContext.snapshot) commodity
         performance =
             prepareInvestmentPerformance
-                snapshot
+                snapshotContext.snapshot
+                latest
                 config.assetClassMappings
                 config.investmentMappings
                 commodity
-        dataTransactions = investmentDataTransactions snapshot config.assetClassMappings scope
-        periods = reportPeriods request.granularity dataTransactions latest
-        investmentAccounts = investmentAccountsAt snapshot config.assetClassMappings scope latest
-        childAccounts = childrenOf scope investmentAccounts
-        allocationScopes =
-            [ Just (Investment.assetAccountText prefix)
-            | mapping <- Investment.assetClassMappingsList config.assetClassMappings
-            , prefix <- NonEmpty.toList mapping.accountPrefixes
-            ]
-        periodDays = List.nub [end | (_, _, end) <- periods]
-        periodSummaries =
-            Map.fromList
-                ( zip
-                    periodDays
-                    (summariesAtPrepared performance scope request.granularity periodDays)
-                )
-        summaryScopes =
-            List.nub
-                ( [Nothing | scope /= Nothing]
-                    <> [scope | Map.notMember latest periodSummaries]
-                    <> [Just child | child <- childAccounts]
-                    <> allocationScopes
-                )
-        summaries = Map.fromList (summariesAtScopesPrepared performance latest summaryScopes)
-        summaryFor selectedScope = Map.lookup selectedScope summaries
-        periodSummaryAt day = Map.lookup day periodSummaries
-    -- The selected scope is dropped when the timeline already covers the latest date,
-    -- so `current` reuses that result instead of recomputing it on the singular path.
-    current <-
-        maybe
-            (throwError InternalError)
-            pure
-            (Map.lookup latest periodSummaries <|> summaryFor scope)
-    childResults <-
-        traverse
-            (\child -> maybe (throwError InternalError) pure (summaryFor (Just child)))
-            childAccounts
-    let currentSummary = current
-        portfolioMarketValue =
-            if scope == Nothing
-                then summaryMarketValue current
-                else summaryFor Nothing >>= summaryMarketValue
-        hasInvestments =
-            summaryMarketValue current /= Nothing || summaryPurchaseCost current /= Nothing
+        periods =
+            maybe
+                []
+                (\firstDay -> reportPeriods cadence firstDay latest)
+                (firstInvestmentDay performance scope)
         points =
-            if hasInvestments
-                then
-                    [ InvestmentPoint key start result
-                    | (key, start, end) <- periods
-                    , Just result <- [periodSummaryAt end]
-                    ]
-                else []
-        children = zipWith childReport childAccounts childResults
-        allocations =
-            assetClassAllocations
-                summaryFor
-                portfolioMarketValue
-                config.assetClassMappings
-        childReport child result =
-            let childSummary = result
-             in InvestmentChild
-                    { account = child
-                    , label = accountLabel child
-                    , summary = childSummary
-                    , hasChildren = not (null (childrenOf (Just child) investmentAccounts))
-                    , assetClass = Investment.assetClassForAccount child config.assetClassMappings
-                    , allocationPercentage =
-                        allocationPercentage
-                            (summaryMarketValue current)
-                            (summaryMarketValue childSummary)
-                    }
+            zipWith
+                (\(period, startDate, _) summary -> InvestmentPoint{period, startDate, summary})
+                periods
+                (summariesAtPrepared performance scope [end | (_, _, end) <- periods])
+        -- The timeline ends on the as-of day, so its last point is the current summary.
+        current = maybe (summaryAtPrepared performance scope latest) (.summary) (lastMaybe points)
+        portfolio
+            | isNothing scope = current
+            | otherwise = summaryAtPrepared performance Nothing latest
+        accounts = investmentAccountsAt performance scope latest
+        childReport (row, summary) =
+            InvestmentChild
+                { row
+                , summary
+                , hasChildren =
+                    case row of
+                        ChildAccount child -> not (null (childrenOf (Just child) accounts))
+                        NotAttributed -> False
+                , assetClass =
+                    case row of
+                        ChildAccount child ->
+                            Just (Investment.assetClassForAccount child config.assetClassMappings)
+                        NotAttributed -> Nothing
+                , allocationPercentage =
+                    allocationPercentage
+                        negligible
+                        (summaryMarketValue current)
+                        (summaryMarketValue summary)
+                }
     pure
         InvestmentsReport
-            { metadata = responseMetadata
+            { metadata = metadataFor snapshotContext
             , displayCommodity = commodity
+            , negligible
             , granularity = request.granularity
             , accountPrefix = scope
-            , summary = currentSummary
+            , summary = current
             , timeline = points
             , breadcrumbs = breadcrumbsFor scope
-            , children
-            , assetClassAllocations = allocations
+            , children =
+                case summaryRowsAt performance scope latest of
+                    [(NotAttributed, _)] -> []
+                    rows -> fmap childReport rows
+            , assetClassAllocations =
+                assetClassAllocations
+                    negligible
+                    (\account -> summaryAtPrepared performance (Just account) latest)
+                    (summaryMarketValue portfolio)
+                    config.assetClassMappings
             , warnings = summaryWarnings current
             }
 
 assetClassAllocations ::
-    (Maybe Text -> Maybe InvestmentSummary) ->
+    Decimal ->
+    (Text -> InvestmentSummary) ->
     Maybe Decimal ->
     Investment.AssetClassMappings ->
     [AssetClassAllocation]
-assetClassAllocations summaryFor total mappings = fmap allocationFor configuredClasses
+assetClassAllocations negligible summaryFor total mappings = fmap allocationFor configuredClasses
   where
     configured = Investment.assetClassMappingsList mappings
     configuredClasses = List.nub (fmap (.assetClass) configured)
     allocationFor assetClass =
         let matching = filter ((== assetClass) . (.assetClass)) configured
             values =
-                [ summaryMarketValue result
+                [ marketValueOf (summaryFor (Investment.assetAccountText prefix))
                 | mapping <- matching
                 , prefix <- NonEmpty.toList mapping.accountPrefixes
-                , Just result <- [summaryFor (Just (Investment.assetAccountText prefix))]
                 ]
-            value =
-                if null values
-                    then Nothing
-                    else Just (sum (fromMaybe 0 <$> values))
-            target = firstJust ((.targetPercentage) <$> matching)
+            value = sum <$> sequence values
+            targets = mapMaybe (.targetPercentage) matching
          in AssetClassAllocation
                 { assetClass
                 , marketValue = value
-                , currentPercentage = allocationPercentage total value
-                , targetPercentage = Investment.percentageValue <$> target
+                , currentPercentage = allocationPercentage negligible total value
+                , targetPercentage =
+                    if null targets
+                        then Nothing
+                        else Just (sum (Investment.percentageValue <$> targets))
                 }
 
-firstJust :: [Maybe value] -> Maybe value
-firstJust [] = Nothing
-firstJust (Just value : _) = Just value
-firstJust (Nothing : rest) = firstJust rest
+    marketValueOf summary
+        | isInvested summary = summaryMarketValue summary
+        | otherwise = Just 0
 
 breadcrumbsFor :: Maybe Text -> [InvestmentBreadcrumb]
 breadcrumbsFor Nothing = []
@@ -247,10 +222,10 @@ nonEmpty value
     | Text.null (Text.strip value) = Nothing
     | otherwise = Just (Text.strip value)
 
-allocationPercentage :: Maybe Decimal -> Maybe Decimal -> Maybe Decimal
-allocationPercentage parentValue childValue = do
+allocationPercentage :: Decimal -> Maybe Decimal -> Maybe Decimal -> Maybe Decimal
+allocationPercentage negligible parentValue childValue = do
     total <- parentValue
     value <- childValue
-    if abs total < 0.000001
+    if abs total < negligible
         then Nothing
         else Just (value / total * 100)

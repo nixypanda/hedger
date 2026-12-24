@@ -514,7 +514,7 @@ sampleTransaction number =
 
 metadata : String -> Metadata
 metadata revision =
-    { revision = Just revision, freshness = Fresh, warnings = [] }
+    { revision = Just revision, asOf = Nothing, freshness = Fresh, warnings = [] }
 
 
 apiError : ApiError

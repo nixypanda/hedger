@@ -7,7 +7,6 @@ module Hedger.Application.Analytics (
     ActivityRequest (..),
     Kpi (..),
     TimelinePoint (..),
-    Magnitude,
     BreakdownItem (..),
     CategoryBreakdown (..),
     PerformancePoint (..),
@@ -47,14 +46,15 @@ import Hledger.Query qualified as HledgerQuery
 
 import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSnapshot)
 import Hedger.Application.Common (
-    AccountTypeClassifier,
+    LedgerClassifier,
     SnapshotMetadata,
-    accountTypeClassifier,
+    ledgerClassifier,
     metadataFor,
  )
+import Hedger.Application.Granularity (Granularity (..), cadenceFor)
 import Hedger.Application.TransactionQuery (parseHledgerQuery)
 import Hedger.Config (Config (..))
-import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
 import Hedger.Domain.Activity (
     ActivityBuckets (..),
     ActivityDirection (..),
@@ -73,7 +73,8 @@ import Hedger.Domain.Activity (
     computeActivity,
     parseActivityPeriod,
  )
-import Hedger.Domain.Cashflow (CashflowFigures (..), Magnitude, computeCashflow)
+import Hedger.Domain.Cashflow (CashflowFigures (..), computeCashflow)
+import Hedger.Domain.Investment (isBookedGainAccount)
 import Hedger.Domain.NetWorth (
     BreakdownItem (..),
     NetWorthFigures (..),
@@ -81,8 +82,8 @@ import Hedger.Domain.NetWorth (
     TimelinePoint (..),
     computeNetWorth,
  )
-import Hedger.Domain.Period (Granularity (..), atIndex, epoch, monthOfYearValue, reportPeriodKey)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Period (atIndex, epoch, lastMaybe, monthOfYearValue, reportPeriodKey)
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf, withGainAccounts)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
 -- * Requests (unresolved boundary inputs) and UI read-models
@@ -122,31 +123,33 @@ data CategoryBreakdown = CategoryBreakdown
 data NetWorthReport = NetWorthReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , netWorthKpi :: Kpi
     , assetsKpi :: Kpi
     , liabilitiesKpi :: Kpi
-    , timeline :: [TimelinePoint Decimal]
+    , timeline :: [TimelinePoint]
     , assetsBreakdown :: CategoryBreakdown
     , liabilitiesBreakdown :: CategoryBreakdown
     , performance :: [PerformancePoint]
     , incompletePeriods :: Int
     , warnings :: [ConversionWarning]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 data CashflowReport = CashflowReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , granularity :: Granularity
     , totalCount :: Int
     , filteredCount :: Int
     , timelineAvailable :: Bool
-    , timeline :: [TimelinePoint Magnitude]
+    , timeline :: [TimelinePoint]
     , incomeBreakdown :: CategoryBreakdown
     , expenseBreakdown :: CategoryBreakdown
     , warnings :: [ConversionWarning]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 data ActivityBucket = ActivityBucket
@@ -174,6 +177,7 @@ data DirectionBreakdown = DirectionBreakdown
 data ActivityReport = ActivityReport
     { metadata :: SnapshotMetadata
     , displayCommodity :: Text
+    , negligible :: Decimal
     , kind :: ActivityKind
     , range :: ActivityRange
     , period :: Text
@@ -181,7 +185,7 @@ data ActivityReport = ActivityReport
     , buckets :: [ActivityBucket]
     , warnings :: [ConversionWarning]
     , issues :: [ActivityIssue]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 -- * Use cases: resolve inputs, call the domain, project figures into read-models.
@@ -189,30 +193,37 @@ netWorth :: AnalyticsRequest -> AppM NetWorthReport
 netWorth request = do
     snapshotContext <- requireSnapshot
     commodity <- resolvedCommodity request.displayCommodity
-    let snapshot = snapshotContext.snapshot
+    fiscalStart <- asks (.config.fiscalYearStartMonth)
+    mappings <- asks (.config.investmentMappings)
+    let snapshot = withGainAccounts (isBookedGainAccount mappings) snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    matched <- parseTransactions snapshot request.query
+    matched <- parseTransactions snapshotContext request.query
     let figures =
             computeNetWorth
                 snapshot
                 matched
-                request.granularity
+                snapshotContext.asOfDay
+                (cadenceFor fiscalStart request.granularity)
                 commodity
                 request.positivePeriod
                 request.negativePeriod
                 request.positiveDepth
                 request.negativeDepth
         points = figures.timeline
-        selectedKey = figures.selectedKey
+        negligible = negligibleIn snapshot commodity
+        showsLatest = figures.selectedKey == fmap (.period) (lastMaybe points)
+        kpi select current =
+            (if showsLatest then (`useCurrent` current) else id)
+                (kpiFor negligible figures.selectedKey select points)
     pure
         NetWorthReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible
             , granularity = request.granularity
-            , netWorthKpi = useCurrent (kpiFor selectedKey (.net) points) figures.currentNetWorth
-            , assetsKpi = useCurrent (kpiFor selectedKey (.positive) points) figures.currentAssets
-            , liabilitiesKpi =
-                useCurrent (kpiFor selectedKey (.negative) points) figures.currentLiabilities
+            , netWorthKpi = kpi (.net) figures.currentNetWorth
+            , assetsKpi = kpi (.positive) figures.currentAssets
+            , liabilitiesKpi = kpi (.negative) figures.currentLiabilities
             , timeline = points
             , assetsBreakdown =
                 categoryBreakdown figures.assetsBreakdownPeriod figures.assetsBreakdownItems
@@ -223,21 +234,23 @@ netWorth request = do
             , performance = figures.performance
             , incompletePeriods = figures.incompletePeriods
             , warnings = conversionWarnings figures.missing
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshotContext
             }
 
 cashflow :: AnalyticsRequest -> AppM CashflowReport
 cashflow request = do
     snapshotContext <- requireSnapshot
     commodity <- resolvedCommodity request.displayCommodity
+    fiscalStart <- asks (.config.fiscalYearStartMonth)
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    matched <- parseTransactions snapshot request.query
+    matched <- parseTransactions snapshotContext request.query
     let figures =
             computeCashflow
                 snapshot
                 matched
-                request.granularity
+                snapshotContext.asOfDay
+                (cadenceFor fiscalStart request.granularity)
                 commodity
                 request.positivePeriod
                 request.negativePeriod
@@ -247,6 +260,7 @@ cashflow request = do
         CashflowReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible = negligibleIn snapshot commodity
             , granularity = request.granularity
             , totalCount = figures.totalCount
             , filteredCount = figures.filteredCount
@@ -257,7 +271,7 @@ cashflow request = do
             , expenseBreakdown =
                 categoryBreakdown figures.expenseBreakdownPeriod figures.expenseBreakdownItems
             , warnings = conversionWarnings figures.missing
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshotContext
             }
 
 activity :: ActivityRequest -> AppM ActivityReport
@@ -267,7 +281,7 @@ activity request = do
     fiscalStart <- asks (.config.fiscalYearStartMonth)
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
-    filtered <- parseTransactions snapshot request.query
+    filtered <- parseTransactions snapshotContext request.query
     activityPeriod <-
         either
             throwError
@@ -277,6 +291,7 @@ activity request = do
             computeActivity
                 snapshot
                 filtered
+                snapshotContext.asOfDay
                 commodity
                 request.kind
                 request.range
@@ -286,6 +301,7 @@ activity request = do
         ActivityReport
             { metadata = responseMetadata
             , displayCommodity = commodity
+            , negligible = negligibleIn snapshot commodity
             , kind = request.kind
             , range = request.range
             , period = reportPeriodKey activityPeriod
@@ -293,7 +309,7 @@ activity request = do
             , buckets = toActivityBuckets figures.buckets
             , warnings = conversionWarnings figures.missing
             , issues = Set.toAscList figures.issues
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshotContext
             }
 
 -- * Input resolution
@@ -307,16 +323,21 @@ nonEmpty value
     | Text.null (Text.strip value) = Nothing
     | otherwise = Just (Text.strip value)
 
-parseTransactions :: Snapshot -> Maybe Text -> AppM [Hledger.Transaction]
-parseTransactions snapshot requested = do
-    let canonical = Text.strip (fromMaybe "" requested)
-        reference = fromMaybe epoch snapshot.latestJournalDate
-    parsed <- either throwError pure (parseHledgerQuery reference canonical)
-    pure (filter (HledgerQuery.matchesTransaction parsed) snapshot.transactions)
+parseTransactions :: SnapshotContext -> Maybe Text -> AppM [Hledger.Transaction]
+parseTransactions context requested = do
+    let snapshot = context.snapshot
+        canonical = Text.strip (fromMaybe "" requested)
+    parsed <- either throwError pure (parseHledgerQuery context.asOfDay canonical)
+    -- Only the account-type-aware matcher can answer @type:@ queries.
+    pure
+        ( filter
+            (HledgerQuery.matchesTransactionExtra (accountTypeOf snapshot) parsed)
+            snapshot.transactions
+        )
 
 -- * Read-model shaping (presentation, not calculation)
-kpiFor :: Maybe Text -> (TimelinePoint Decimal -> Decimal) -> [TimelinePoint Decimal] -> Kpi
-kpiFor selectedKey select points =
+kpiFor :: Decimal -> Maybe Text -> (TimelinePoint -> Decimal) -> [TimelinePoint] -> Kpi
+kpiFor negligible selectedKey select points =
     let selectedIndex =
             fromMaybe
                 (max 0 (length points - 1))
@@ -325,7 +346,7 @@ kpiFor selectedKey select points =
         previous = atIndex (selectedIndex - 1) points
         currentValue = select selected
         change = fmap (\prior -> currentValue - select prior) previous
-        percentage = previous >>= (percentageFrom currentValue . select)
+        percentage = previous >>= (percentageFrom negligible currentValue . select)
         trendStart = max 0 (selectedIndex - 11)
         trendValues = fmap select (take (selectedIndex - trendStart + 1) (drop trendStart points))
      in Kpi
@@ -347,12 +368,12 @@ useCurrent fallback current =
                 , trend = fallback.trend
                 }
 
-percentageFrom :: Decimal -> Decimal -> Maybe Decimal
-percentageFrom current previous
-    | abs previous < 0.000001 = Nothing
+percentageFrom :: Decimal -> Decimal -> Decimal -> Maybe Decimal
+percentageFrom negligible current previous
+    | abs previous < negligible = Nothing
     | otherwise = Just (((current - previous) / abs previous) * 100)
 
-zeroTimeline :: TimelinePoint Decimal
+zeroTimeline :: TimelinePoint
 zeroTimeline =
     TimelinePoint
         { period = ""

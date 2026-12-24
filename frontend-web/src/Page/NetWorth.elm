@@ -5,6 +5,7 @@ import Api.Error as ApiError exposing (ApiError)
 import Component.Analysis as Analysis
 import Data.Analytics as Analytics
 import Data.Freshness exposing (Freshness(..))
+import Data.PeriodLabel as PeriodLabel
 import Data.Transaction exposing (Transaction)
 import Element exposing (Element)
 import Lib.RemoteData as RemoteData exposing (RemoteData(..))
@@ -83,7 +84,7 @@ update msg (Model data) =
         Refresh ->
             let
                 ( analysis, effects ) =
-                    Analysis.requestReport analysisContext data.analysis
+                    Analysis.refresh analysisContext data.analysis
             in
             ( Model
                 { data
@@ -208,6 +209,7 @@ analysisConfig =
 analysisReport : Analytics.NetWorthResponse -> Analysis.Report
 analysisReport response =
     { displayCommodity = response.displayCommodity
+    , asOf = response.metadata.asOf
     , timeline = Analysis.TimelineAvailable response.timeline
     , positiveBreakdown = response.assetsBreakdown
     , negativeBreakdown = response.liabilitiesBreakdown
@@ -259,6 +261,29 @@ view env (Model data) =
 
         Nothing ->
             dashboard env data
+
+
+{-| The cards follow the selected period, so they say so when it is not the latest.
+-}
+cardTitle : Analytics.NetWorthResponse -> String -> String
+cardTitle response title =
+    let
+        selected =
+            response.assetsBreakdown.period
+
+        latest =
+            response.timeline |> List.reverse |> List.head |> Maybe.map .period
+    in
+    case response.timeline |> List.filter (.period >> (==) selected) |> List.head of
+        Just point ->
+            if latest == Just selected then
+                title
+
+            else
+                title ++ " · " ++ PeriodLabel.title response.metadata.asOf point
+
+        Nothing ->
+            title
 
 
 transactionView : Viewport -> Theme -> Transaction -> Element Msg
@@ -350,9 +375,13 @@ dashboardContent env data =
                     [ netWorthSkeleton env ]
 
         Just response ->
+            let
+                titled =
+                    cardTitle response
+            in
             [ responsiveGrid layout
                 [ Kpi.kpiCard theme
-                    { title = "Net worth"
+                    { title = titled "Net worth"
                     , commodity = response.displayCommodity
                     , kpi = response.netWorth
                     , color = theme.primary
@@ -360,7 +389,7 @@ dashboardContent env data =
                     , decreaseIsPositive = False
                     }
                 , Kpi.kpiCard theme
-                    { title = "Assets"
+                    { title = titled "Assets"
                     , commodity = response.displayCommodity
                     , kpi = response.assets
                     , color = theme.asset
@@ -368,7 +397,7 @@ dashboardContent env data =
                     , decreaseIsPositive = False
                     }
                 , Kpi.kpiCard theme
-                    { title = "Liabilities"
+                    { title = titled "Liabilities"
                     , commodity = response.displayCommodity
                     , kpi = response.liabilities
                     , color = theme.liability
@@ -394,6 +423,7 @@ dashboardContent env data =
                         ]
                     , Timeline.netWorthPerformanceChart theme
                         { commodity = response.displayCommodity
+                        , asOf = response.metadata.asOf
                         , points = response.performance
                         , selected = data.selectedPerformance
                         , onSelect = PerformanceSelected

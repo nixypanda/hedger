@@ -14,11 +14,14 @@ import Hedger.Application.Investments qualified as Investments
 import Hedger.Domain.Error (AppError)
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.InvestmentPerformance qualified as Performance
+import Hedger.Domain.Period (dayKey)
 import Hedger.Interface.HTTP.Core.Common (
+    Money,
     ResponseMetadata,
     decimalText,
     granularityText,
     investmentCompletenessText,
+    moneyText,
     parseGranularity,
     runAction,
     servantError,
@@ -40,7 +43,10 @@ data InvestmentSummaryDto = InvestmentSummaryDto
     , gainLoss :: Maybe Text
     , xirr :: Maybe Text
     , attributedIncome :: Maybe Text
+    , retainedIncome :: Maybe Text
     , realisedGain :: Maybe Text
+    , fees :: Maybe Text
+    , netContribution :: Maybe Text
     , totalProfit :: Maybe Text
     , completeness :: Text
     }
@@ -55,7 +61,10 @@ data InvestmentPointDto = InvestmentPointDto
     , gainLoss :: Maybe Text
     , xirr :: Maybe Text
     , attributedIncome :: Maybe Text
+    , retainedIncome :: Maybe Text
     , realisedGain :: Maybe Text
+    , fees :: Maybe Text
+    , netContribution :: Maybe Text
     , totalProfit :: Maybe Text
     , completeness :: Text
     }
@@ -69,12 +78,13 @@ data InvestmentBreadcrumbDto = InvestmentBreadcrumbDto
     deriving stock (Eq, Show, Generic)
     deriving anyclass (ToJSON)
 
+-- | The row for what no child account owns has neither an account nor an asset class.
 data InvestmentChildDto = InvestmentChildDto
-    { account :: Text
+    { account :: Maybe Text
     , label :: Text
     , summary :: InvestmentSummaryDto
     , hasChildren :: Bool
-    , assetClass :: Text
+    , assetClass :: Maybe Text
     , allocationPercentage :: Maybe Text
     }
     deriving stock (Eq, Show, Generic)
@@ -145,30 +155,35 @@ toResponse report =
         , displayCommodity = report.displayCommodity
         , granularity = granularityText report.granularity
         , accountPrefix = report.accountPrefix
-        , summary = toSummary report.summary
-        , timeline = fmap toPoint report.timeline
+        , summary = toSummary money report.summary
+        , timeline = fmap (toPoint money) report.timeline
         , breadcrumbs = fmap toBreadcrumb report.breadcrumbs
-        , children = fmap toChild report.children
-        , assetClassAllocations = fmap toAssetClassAllocation report.assetClassAllocations
+        , children = fmap (toChild money) report.children
+        , assetClassAllocations = fmap (toAssetClassAllocation money) report.assetClassAllocations
         , warnings = fmap toWarning report.warnings
         }
+  where
+    money = moneyText report.negligible
 
-toSummary :: Performance.InvestmentSummary -> InvestmentSummaryDto
-toSummary value =
+toSummary :: Money -> Performance.InvestmentSummary -> InvestmentSummaryDto
+toSummary money value =
     InvestmentSummaryDto
-        { marketValue = decimalText <$> Performance.summaryMarketValue value
-        , purchaseCost = decimalText <$> Performance.summaryPurchaseCost value
-        , gainLoss = decimalText <$> Performance.summaryGainLoss value
+        { marketValue = money <$> Performance.summaryMarketValue value
+        , purchaseCost = money <$> Performance.summaryPurchaseCost value
+        , gainLoss = money <$> Performance.summaryGainLoss value
         , xirr = decimalText <$> Performance.summaryXirr value
-        , attributedIncome = decimalText <$> Performance.summaryAttributedIncome value
-        , realisedGain = decimalText <$> Performance.summaryRealisedGain value
-        , totalProfit = decimalText <$> Performance.summaryTotalProfit value
+        , attributedIncome = money <$> Performance.summaryAttributedIncome value
+        , retainedIncome = money <$> Performance.summaryRetainedIncome value
+        , realisedGain = money <$> Performance.summaryRealisedGain value
+        , fees = money <$> Performance.summaryFees value
+        , netContribution = money <$> Performance.summaryNetContribution value
+        , totalProfit = money <$> Performance.summaryTotalProfit value
         , completeness = investmentCompletenessText (Performance.summaryCompleteness value)
         }
 
-toPoint :: Investments.InvestmentPoint -> InvestmentPointDto
-toPoint value =
-    let summary = toSummary value.summary
+toPoint :: Money -> Investments.InvestmentPoint -> InvestmentPointDto
+toPoint money value =
+    let summary = toSummary money value.summary
      in InvestmentPointDto
             { period = value.period
             , startDate = value.startDate
@@ -177,7 +192,10 @@ toPoint value =
             , gainLoss = summary.gainLoss
             , xirr = summary.xirr
             , attributedIncome = summary.attributedIncome
+            , retainedIncome = summary.retainedIncome
             , realisedGain = summary.realisedGain
+            , fees = summary.fees
+            , netContribution = summary.netContribution
             , totalProfit = summary.totalProfit
             , completeness = summary.completeness
             }
@@ -185,22 +203,27 @@ toPoint value =
 toBreadcrumb :: Investments.InvestmentBreadcrumb -> InvestmentBreadcrumbDto
 toBreadcrumb value = InvestmentBreadcrumbDto{account = value.account, label = value.label}
 
-toChild :: Investments.InvestmentChild -> InvestmentChildDto
-toChild value =
+toChild :: Money -> Investments.InvestmentChild -> InvestmentChildDto
+toChild money value =
     InvestmentChildDto
-        { account = value.account
-        , label = value.label
-        , summary = toSummary value.summary
+        { account
+        , label
+        , summary = toSummary money value.summary
         , hasChildren = value.hasChildren
-        , assetClass = assetClassText value.assetClass
+        , assetClass = assetClassText <$> value.assetClass
         , allocationPercentage = decimalText <$> value.allocationPercentage
         }
+  where
+    (account, label) =
+        case value.row of
+            Performance.ChildAccount name -> (Just name, Investments.accountLabel name)
+            Performance.NotAttributed -> (Nothing, "Not attributed")
 
-toAssetClassAllocation :: Investments.AssetClassAllocation -> AssetClassAllocationDto
-toAssetClassAllocation value =
+toAssetClassAllocation :: Money -> Investments.AssetClassAllocation -> AssetClassAllocationDto
+toAssetClassAllocation money value =
     AssetClassAllocationDto
         { assetClass = assetClassText value.assetClass
-        , marketValue = decimalText <$> value.marketValue
+        , marketValue = money <$> value.marketValue
         , currentPercentage = decimalText <$> value.currentPercentage
         , targetPercentage = decimalText <$> value.targetPercentage
         }
@@ -226,12 +249,34 @@ renderWarning kind =
     case kind of
         Performance.MissingPrice commodity symbol ->
             ("missing-price", "No " <> commodity <> " price for " <> symbol <> ".")
+        Performance.MissingPastPrice commodity symbol day ->
+            ( "missing-past-price"
+            , "No "
+                <> commodity
+                <> " price for "
+                <> symbol
+                <> " on or before "
+                <> dayKey day
+                <> ", when it was paid or received."
+            )
         Performance.MissingCost symbol ->
             ("missing-cost", "No complete acquisition cost for " <> symbol <> ".")
-        Performance.MissingPerformanceMapping ->
-            ( "missing-performance-mapping"
-            , "Income and realised gains are unavailable because an investment account"
-                <> " mapping is missing."
+        Performance.SoldMoreThanHeld symbol ->
+            ( "sold-more-than-held"
+            , "More "
+                <> symbol
+                <> " was taken out than had been put in, so its cost is unknown until"
+                <> " the holding is covered."
+            )
+        Performance.UnmappedIncomeAccount income ->
+            ( "unmapped-income"
+            , "Income from "
+                <> income
+                <> " counts as money put in until it is mapped to an investment account."
+            )
+        Performance.UnmappedGainAccount income ->
+            ( "unmapped-gain"
+            , "Income from " <> income <> " counts as a realised gain until it is mapped."
             )
         Performance.ForeignCost commodity symbol ->
             ( "foreign-cost"

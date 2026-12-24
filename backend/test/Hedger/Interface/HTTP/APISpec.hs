@@ -2,22 +2,31 @@ module Hedger.Interface.HTTP.APISpec (
     apiSpec,
 ) where
 
+import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value (..), object, (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key (Key)
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Either (isRight)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
 import Data.Text.IO qualified as TextIO
+import Data.Time (Day, addDays, fromGregorian)
 import Data.Vector qualified as Vector
+import Hedgehog (Gen, Property, forAll, property, withTests, (===))
+import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
 import Network.HTTP.Types (status200, status400, status404, status405, status503)
 import Network.Wai qualified as Wai
 import Network.Wai.Test (SResponse (simpleHeaders, simpleStatus))
 import Test.Tasty (TestTree, testGroup, withResource)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
+import Test.Tasty.Hedgehog (testProperty)
 
+import Hedger.Application.AppM (Env (..))
 import Hedger.Application.Common (SnapshotFreshness (..), SnapshotMetadata (..))
 import Hedger.Config (Catalog (..), Config (..), LedgerConfig (..), mkLedgerId)
 import Hedger.Infrastructure.SnapshotStore (
@@ -25,6 +34,7 @@ import Hedger.Infrastructure.SnapshotStore (
     newSnapshotStore,
     reloadSnapshot,
  )
+import Hedger.Interface.HTTP.API (application)
 import Hedger.Interface.HTTP.Core.Common (toResponseMetadata)
 import Hedger.Runtime.Internal.Server (makeApplication, makeCatalogApplication)
 import Hedger.TestHelpers (configuration, getJson, loadedStore, postJson, withTemporaryJournal)
@@ -54,6 +64,9 @@ apiSpec =
                 app <- getApp
                 investmentsProjection app
             , testCase "renders fresh and stale metadata" metadataRendering
+            , testProperty
+                "entries and prices dated in the future change no figure"
+                futureEntriesChangeNothing
             , testCase "scopes data and cursors to each ledger" catalogRoutes
             , testCase "one unavailable ledger does not hide a healthy one" partialReadiness
             ]
@@ -84,6 +97,96 @@ signedCashflow =
                     actual
             _ -> assertFailure "expected signed categories"
 
+-- | Shortly after the fixture's last entry, so that its periods are still open.
+futureEntriesToday :: Day
+futureEntriesToday = fromGregorian 2024 4 5
+
+futureEntriesChangeNothing :: Property
+futureEntriesChangeNothing =
+    withTests 40 . property $ do
+        future <- forAll (Gen.list (Range.linear 1 6) genFutureEntry)
+        granularity <- forAll (Gen.element ["monthly", "yearly"])
+        before <- liftIO (loadedStore >>= reportsOf granularity . applicationToday configuration)
+        after <- liftIO . withTemporaryJournal $ \path -> do
+            TextIO.appendFile (Text.unpack path) (Text.unlines ("" : future))
+            store <- newSnapshotStore path
+            loaded <- reloadSnapshot store
+            assertBool "the extended journal loads" (isRight loaded)
+            reportsOf granularity (applicationToday configuration{journalPath = path} store)
+        after === before
+  where
+    applicationToday config store =
+        application
+            Env
+                { config
+                , snapshotStore = store
+                , ledgerId = "default"
+                , today = pure futureEntriesToday
+                }
+
+reportsOf :: Text -> Wai.Application -> IO [Value]
+reportsOf granularity app = do
+    (accounts, _) <- getJson "/api/v1/accounts/tree" app
+    analytics <- traverse (query analyticsBody) ["net-worth", "cashflow", "investments"]
+    activity <-
+        sequence
+            [ query (activityBody kind period) "activity"
+            | kind <- activityKinds
+            , period <- ["2023-04", "2024-04"]
+            ]
+    let reports = catMaybes (accounts : analytics <> activity)
+    assertEqual "every report answers" 12 (length reports)
+    assertEqual "no report is an error" [] (mapMaybe (field "error") reports)
+    pure (fmap withoutRevision reports)
+  where
+    query body path = fst <$> postJson ("/api/v1/" <> path <> "/query") (Aeson.encode body) app
+    analyticsBody = object ["granularity" .= granularity]
+    activityBody kind period =
+        object
+            [ "kind" .= kind
+            , "range" .= ("year" :: Text)
+            , "period" .= (period :: Text)
+            ]
+    activityKinds = ["asset", "liability", "income", "expense"] :: [Text]
+
+withoutRevision :: Value -> Value
+withoutRevision value =
+    case value of
+        Object fields ->
+            Object (withoutRevision <$> KeyMap.delete "revision" fields)
+        Array values -> Array (withoutRevision <$> values)
+        _ -> value
+
+genFutureEntry :: Gen Text
+genFutureEntry = do
+    ahead <- Gen.integral (Range.linear 1 800)
+    amount <- Text.pack . show <$> Gen.integral (Range.linear (1 :: Integer) 100000)
+    let day = Text.pack (show (addDays ahead futureEntriesToday))
+        rupees = "INR " <> amount
+        entry date destination source =
+            Text.unlines [date <> " Future", "    " <> destination, "    " <> source]
+        price pair = "P " <> day <> " " <> pair <> "\n"
+        onDay posting = posting <> "  ; date:" <> day
+        shares = "assets:investments:stocks  AAPL 3 @ INR 20000"
+    Gen.element
+        [ entry day ("expenses:food:groceries  " <> rupees) "assets:cash:checking"
+        , entry day ("assets:cash:checking  " <> rupees) "income:salary"
+        , entry day ("assets:cash:wallet  " <> rupees) "liabilities:loan"
+        , entry day shares "assets:cash:checking"
+        , entry
+            "2023-06-10"
+            (onDay ("expenses:food:groceries  " <> rupees))
+            (onDay "assets:cash:checking")
+        , entry "2024-03-20" (onDay shares) (onDay "assets:cash:checking")
+        , price ("USD " <> rupees)
+        , price ("AAPL " <> rupees)
+        , price ("FUND " <> rupees)
+        , price ("EUR " <> rupees)
+        , price ("INR USD " <> amount)
+        , price ("USD AAPL " <> amount)
+        , price ("MYSTERY EUR " <> amount)
+        ]
+
 reimbursementJournal :: Text
 reimbursementJournal =
     Text.unlines
@@ -98,7 +201,8 @@ reimbursementJournal =
 
 metadataRendering :: IO ()
 metadataRendering = do
-    let render = Aeson.toJSON . toResponseMetadata . SnapshotMetadata "default" "revision"
+    let day = fromGregorian 2024 4 2
+        render = Aeson.toJSON . toResponseMetadata . SnapshotMetadata "default" "revision" day
         fresh = render Fresh
         stale = render (Stale (JournalReadFailed "bad file"))
         warning = "The latest journal reload failed; the last usable snapshot is shown."

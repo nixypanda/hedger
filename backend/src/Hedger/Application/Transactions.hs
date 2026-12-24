@@ -10,9 +10,9 @@ import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AppM (AppM, SnapshotContext (..), requireSnapshot)
 import Hedger.Application.Common (
-    AccountTypeClassifier,
+    LedgerClassifier,
     SnapshotMetadata,
-    accountTypeClassifier,
+    ledgerClassifier,
     metadataFor,
  )
 import Hedger.Application.TransactionQuery (TransactionPageRequest (..))
@@ -23,7 +23,7 @@ data TransactionList = TransactionList
     { metadata :: SnapshotMetadata
     , transactions :: [Hledger.Transaction]
     , nextCursor :: Maybe Text
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 transactionList :: TransactionPageRequest -> AppM TransactionList
@@ -32,11 +32,13 @@ transactionList request = do
     let snapshot = snapshotContext.snapshot
         responseMetadata = metadataFor snapshotContext
     let cursorSnapshot = snapshot{revision = snapshotContext.ledgerId <> ":" <> snapshot.revision}
-    page <- either throwError pure (TransactionQuery.transactionPage cursorSnapshot request)
+    page <-
+        either throwError pure $
+            TransactionQuery.transactionPage snapshotContext.asOfDay cursorSnapshot request
     pure
         TransactionList
             { metadata = responseMetadata
             , transactions = page.transactions
             , nextCursor = page.nextCursor
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshotContext
             }

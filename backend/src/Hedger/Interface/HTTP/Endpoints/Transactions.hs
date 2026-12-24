@@ -23,10 +23,9 @@ import Hledger.Data.Amount qualified as Hledger
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AppM (Env)
-import Hedger.Application.Common (AccountTypeClassifier)
+import Hedger.Application.Common (LedgerClassifier (..))
 import Hedger.Application.TransactionQuery (TransactionPageRequest (..))
 import Hedger.Application.Transactions (TransactionList (..), transactionList)
-import Hedger.Domain.ActivityEvent qualified as ActivityEvent
 import Hedger.Domain.Transaction qualified as Domain
 import Hedger.Interface.HTTP.Core.Common (
     ResponseMetadata (..),
@@ -125,15 +124,15 @@ toTransactionsResponse :: TransactionList -> TransactionsResponse
 toTransactionsResponse value =
     TransactionsResponse
         { metadata = toResponseMetadata value.metadata
-        , transactions = toTransactions value.classifyAccount value.transactions
+        , transactions = toTransactions value.classifier value.transactions
         , nextCursor = value.nextCursor
         }
 
-toTransactions :: AccountTypeClassifier -> [Hledger.Transaction] -> [TransactionDto]
-toTransactions classify = fmap (toTransactionDto classify) . Domain.newestFirst
+toTransactions :: LedgerClassifier -> [Hledger.Transaction] -> [TransactionDto]
+toTransactions classifier = fmap (toTransactionDto classifier) . Domain.newestFirst
 
-toTransactionDto :: AccountTypeClassifier -> Hledger.Transaction -> TransactionDto
-toTransactionDto classify transaction =
+toTransactionDto :: LedgerClassifier -> Hledger.Transaction -> TransactionDto
+toTransactionDto classifier transaction =
     TransactionDto
         { primaryDate = transaction.tdate
         , secondaryDate = transaction.tdate2
@@ -142,15 +141,15 @@ toTransactionDto classify transaction =
         , description = transaction.tdescription
         , comment = nonEmpty transaction.tcomment
         , tags = projectTags transaction.ttags
-        , postings = projectPosting classify <$> transaction.tpostings
-        , presentation = presentationDto transaction
+        , postings = projectPosting classifier <$> transaction.tpostings
+        , presentation = presentationDto classifier transaction
         }
 
-projectPosting :: AccountTypeClassifier -> Hledger.Posting -> PostingDto
-projectPosting classify posting =
+projectPosting :: LedgerClassifier -> Hledger.Posting -> PostingDto
+projectPosting classifier posting =
     PostingDto
         { account = posting.paccount
-        , accountType = accountTypeText <$> classify posting.paccount
+        , accountType = accountTypeText <$> classifier.accountType posting.paccount
         , status = statusText posting.pstatus
         , comment = nonEmpty posting.pcomment
         , tags = projectTags posting.ptags
@@ -194,11 +193,11 @@ nonEmpty value
     | Text.null value = Nothing
     | otherwise = Just value
 
-presentationDto :: Hledger.Transaction -> TransactionPresentationDto
-presentationDto transaction =
+presentationDto :: LedgerClassifier -> Hledger.Transaction -> TransactionPresentationDto
+presentationDto classifier transaction =
     TransactionPresentationDto
-        { classification = classificationText (Domain.classificationFor transaction)
-        , effects = ActivityEvent.activityLabelsFor transaction
+        { classification = classificationText (classifier.classification transaction)
+        , effects = classifier.effects transaction
         }
 
 classificationText :: Domain.TransactionClassification -> Text

@@ -3,44 +3,49 @@ ledger, as opposed to net worth's stock).
 -}
 module Hedger.Domain.Cashflow (
     TimelinePoint (..),
-    Magnitude,
-    magnitudeValue,
     BreakdownItem (..),
     CashflowFigures (..),
     computeCashflow,
 ) where
 
 import Data.Decimal (Decimal)
+import Data.List (zipWith4)
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Time (Day)
 
+import Hledger.Data.Amount qualified as HledgerAmount
 import Hledger.Data.Types qualified as Hledger
 
-import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.Domain.Account (DisplayDepth (..), negligibleIn)
 import Hedger.Domain.Internal.Cashflow (incomeExpensePeriodicReport)
 import Hedger.Domain.Internal.PeriodReport (
     BreakdownItem (..),
-    Magnitude,
     TimelinePoint (..),
     breakdownItemsFor,
-    magnitude,
-    magnitudeValue,
+    periodsMissing,
     periodsWithData,
-    reportMissing,
     reportPeriodsFrom,
     reportSide,
     reportTotals,
     selectedPeriod,
  )
-import Hedger.Domain.Period (Granularity, ReportPeriod, reportPeriodKey, reportPeriodStart)
-import Hedger.Domain.Snapshot (Snapshot (..))
-import Hedger.Domain.Valuation (Conversion (..), conversionMissing, conversionValue)
+import Hedger.Domain.Period (
+    Cadence,
+    ReportPeriod,
+    reportPeriodEnd,
+    reportPeriodKey,
+    reportPeriodStart,
+ )
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf, postedOn, postedThrough)
+import Hedger.Domain.Valuation (Conversion (..), conversionValue)
 
 data CashflowFigures = CashflowFigures
-    { timeline :: [TimelinePoint Magnitude]
+    { timeline :: [TimelinePoint]
     , available :: Bool
+    -- ^ False only when there are flows and no period with flows converted any.
     , totalCount :: Int
     , filteredCount :: Int
     , incomeBreakdownPeriod :: Text
@@ -53,7 +58,8 @@ data CashflowFigures = CashflowFigures
 computeCashflow ::
     Snapshot ->
     [Hledger.Transaction] ->
-    Granularity ->
+    Day ->
+    Cadence ->
     Text ->
     Maybe Text ->
     Maybe Text ->
@@ -63,7 +69,8 @@ computeCashflow ::
 computeCashflow
     snapshot
     matched
-    granularity
+    asOfDay
+    cadence
     commodity
     positiveReq
     negativeReq
@@ -71,71 +78,99 @@ computeCashflow
     negativeDepth =
         CashflowFigures
             { timeline = points
-            , available = available
-            , totalCount = length snapshot.transactions
-            , filteredCount = length matched
+            , available
+            , totalCount = length (postedThrough asOfDay snapshot.transactions)
+            , filteredCount = length posted
             , incomeBreakdownPeriod = fst incomeBreakdown
             , incomeBreakdownItems = snd incomeBreakdown
             , expenseBreakdownPeriod = fst expenseBreakdown
             , expenseBreakdownItems = snd expenseBreakdown
-            , missing = missing
+            , missing = Set.unions periodMissing
             }
       where
-        combinedReport = incomeExpensePeriodicReport snapshot matched granularity commodity
-        incomeSide = reportSide snapshot.journal [Hledger.Revenue, Hledger.Gain] combinedReport
-        expenseSide = reportSide snapshot.journal [Hledger.Expense] combinedReport
-        reportPeriods = reportPeriodsFrom granularity combinedReport
-        dataPeriods = periodsWithData granularity matched reportPeriods
+        posted = postedThrough asOfDay matched
+        combinedReport = incomeExpensePeriodicReport snapshot posted asOfDay cadence commodity
+        flowTypes = fmap Just (Hledger.Expense : incomeTypes)
+        incomeTypes = [Hledger.Revenue, Hledger.Gain]
+        incomeSide = reportSide snapshot incomeTypes combinedReport
+        expenseSide = reportSide snapshot [Hledger.Expense] combinedReport
+        reportPeriods = reportPeriodsFrom cadence combinedReport
+        dataPeriods = periodsWithData snapshot cadence posted reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
         incomeTotals = fmap (fmap negate) (reportTotals commodity incomeSide)
         expenseTotals = reportTotals commodity expenseSide
-        missing = reportMissing commodity incomeSide <> reportMissing commodity expenseSide
-        available = Set.null missing
+        periodMissing =
+            zipWith
+                (<>)
+                (periodsMissing commodity incomeSide)
+                (periodsMissing commodity expenseSide)
         points =
-            if available
-                then
-                    filter
-                        ((`Set.member` dataPeriodKeys) . (.period))
-                        (zipWith3 cashflowPointFrom reportPeriods incomeTotals expenseTotals)
-                else []
-        positivePeriod = selectedPeriod positiveReq dataPeriods
-        negativePeriod = selectedPeriod negativeReq dataPeriods
+            filter
+                ((`Set.member` dataPeriodKeys) . (.period))
+                ( zipWith4
+                    cashflowPointFrom
+                    reportPeriods
+                    incomeTotals
+                    expenseTotals
+                    periodMissing
+                )
+        flowDays =
+            Set.fromList
+                [ postedOn transaction posting
+                | transaction <- posted
+                , posting <- transaction.tpostings
+                , accountTypeOf snapshot posting.paccount `elem` flowTypes
+                , not (HledgerAmount.mixedAmountIsZero posting.pamount)
+                ]
+        flowPeriods =
+            Set.fromList
+                [ reportPeriodKey period
+                | period <- dataPeriods
+                , any (`Set.member` flowDays) [reportPeriodStart period .. reportPeriodEnd period]
+                ]
+        flowPoints = filter ((`Set.member` flowPeriods) . (.period)) points
+        -- Finding the flows reads every posting, so do it only when it matters.
+        available =
+            all (Set.null . (.missing)) points
+                || null flowPoints
+                || any hasConvertedFlow flowPoints
         incomeBreakdown =
-            if available
-                then
-                    breakdownItemsFor
-                        negate
-                        commodity
-                        positiveDepth
-                        positivePeriod
-                        reportPeriods
-                        incomeSide
-                else (maybe "" reportPeriodKey positivePeriod, [])
+            breakdownItemsFor
+                negate
+                (negligibleIn snapshot commodity)
+                commodity
+                positiveDepth
+                (selectedPeriod positiveReq dataPeriods)
+                reportPeriods
+                incomeSide
         expenseBreakdown =
-            if available
-                then
-                    breakdownItemsFor
-                        id
-                        commodity
-                        negativeDepth
-                        negativePeriod
-                        reportPeriods
-                        expenseSide
-                else (maybe "" reportPeriodKey negativePeriod, [])
+            breakdownItemsFor
+                id
+                (negligibleIn snapshot commodity)
+                commodity
+                negativeDepth
+                (selectedPeriod negativeReq dataPeriods)
+                reportPeriods
+                expenseSide
+
+-- | A period without missing commodities counts even when its flows are zero.
+hasConvertedFlow :: TimelinePoint -> Bool
+hasConvertedFlow point = Set.null point.missing || point.positive /= 0 || point.negative /= 0
 
 cashflowPointFrom ::
     ReportPeriod ->
     Conversion Decimal ->
     Conversion Decimal ->
-    TimelinePoint Magnitude
-cashflowPointFrom period incomeResult expenseResult =
+    Set Text ->
+    TimelinePoint
+cashflowPointFrom period incomeResult expenseResult missing =
     let income = fromMaybe 0 (conversionValue incomeResult)
         expenses = fromMaybe 0 (conversionValue expenseResult)
      in TimelinePoint
             { period = reportPeriodKey period
             , startDate = reportPeriodStart period
-            , positive = magnitude income
-            , negative = magnitude expenses
+            , positive = income
+            , negative = expenses
             , net = income - expenses
-            , missing = conversionMissing incomeResult <> conversionMissing expenseResult
+            , missing
             }

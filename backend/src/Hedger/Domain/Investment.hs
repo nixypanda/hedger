@@ -25,6 +25,7 @@ module Hedger.Domain.Investment (
     mkInvestmentMappings,
     mappingsForScope,
     mappingForAccount,
+    isBookedGainAccount,
     mappedAssetAccounts,
     accountWithin,
 ) where
@@ -237,6 +238,16 @@ mappingForAccount asset (InvestmentMappings mappings) =
             (depth (assetAccountText left.assetAccount))
             (depth (assetAccountText right.assetAccount))
     depth = length . HledgerAccountName.accountNameComponents
+
+-- | Whether the settings say that this account records gains realised by sales.
+isBookedGainAccount :: InvestmentMappings -> Text -> Bool
+isBookedGainAccount (InvestmentMappings mappings) name =
+    or
+        [ accountNameText performance.account `accountWithin` name
+        | mapping <- mappings
+        , performance <- mapping.performanceAccounts
+        , performance.role == RealisedGain
+        ]
 
 mappedAssetAccounts :: InvestmentMappings -> [AssetAccount]
 mappedAssetAccounts (InvestmentMappings mappings) = fmap (.assetAccount) mappings

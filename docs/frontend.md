@@ -55,9 +55,11 @@ frontend-web/
       Granularity.elm         # monthly/yearly
       Metadata.elm            # response metadata
       Paginated.elm           # paginated state machine
+      PeriodLabel.elm         # names of months and fiscal years
       Quantity.elm            # quantity formatting
       Revision.elm            # journal revision matching
       Status.elm              # data status types
+      Successor.elm           # finds an open record again after a reload
       Time.elm                # time helpers
       Transaction.elm         # transaction read-models and effects
     Lib/
@@ -244,9 +246,11 @@ master/detail layouts; `Page.Investments` keeps its own page wrapper.
 Default dashboard. Fetches `POST /api/v1/ledgers/{id}/net-worth/query`.
 
 - Net Worth, Assets, and Liabilities KPI cards with absolute/percentage changes
-  and sparkline trends.
+  and sparkline trends. They show the selected period, named in the card when it is not
+  the latest, and its change from the period before.
 - Performance chart (Net Investment vs Net Worth over time).
-- Monthly/yearly granularity toggle.
+- Monthly/yearly granularity toggle. A year is the ledger's fiscal year, which
+  starts at its timeline point's `startDate`.
 - Assets and liabilities breakdowns with category depth 1–4 and `Other`
   grouping.
 - Asset and liability activity calendars with typed movements.
@@ -263,17 +267,23 @@ Income/expense analytics. Fetches `POST /api/v1/ledgers/{id}/cashflow/query`.
 - Separate income and expense activity calendars showing posted, reversed, and
   net amounts, including zero-net periods with activity.
 - Calendar-day to transaction drill-down and filtered count.
-- Conversion-unavailable and empty states.
+- Partial periods show what could be converted and name the missing commodities.
+  The conversion-unavailable state appears only when nothing could be. A report
+  without any period shows "No data" and asks for no activity.
 
 ### Investments (`Page.Investments`)
 
 Investment performance tracker. Fetches `POST /api/v1/ledgers/{id}/investments/query`.
 
-- Portfolio KPI cards: market value, purchase cost, gain/loss, total profit.
+- Portfolio KPI cards: market value, return since inception, total profit.
 - Performance chart (market value and purchase cost over time).
 - Monthly/yearly granularity toggle and synchronized period selection.
-- Account drill-down with breadcrumbs and child holdings.
-- Performance breakdown: attributed income, realised gain, unrealised gain.
+- Account drill-down with breadcrumbs and child holdings, including closed ones. A "Not
+  attributed" row holds what no child account owns and cannot be opened.
+- Breakdown of the selected period as three sums with unabbreviated amounts. Value:
+  capital, retained income and unrealised gain. Profit: gains, dividends and interest, less
+  fees. Your money: net contribution and profit, which also make up the value. A "?" next to
+  each name explains it on hover, keyboard focus or tap (`Ui.Hint`).
 - Completeness badges (complete/partial/unavailable) and warnings.
 
 ### Account tree (`Page.Account`)
@@ -293,7 +303,8 @@ Account-level ledger. Fetches `GET /api/v1/ledgers/{id}/accounts/{name}/register
 
 - Date-range filtering (from/to).
 - Cursor-based pagination with Load More.
-- Month-grouped entries with running balances.
+- Month-grouped entries with running balances. Entries after `metadata.asOf` are
+  marked "Upcoming".
 - Transaction detail expansion, wide and narrow layouts.
 
 ### Transactions (`Page.Transactions`)
@@ -339,7 +350,9 @@ separate opaque state machine (`NotAsked`, `Loading`, `Loaded`, `LoadingMore`,
 
 Every API response includes `ResponseMetadata`:
 
-- `revision` — the journal revision that produced the response.
+- `revision` — the journal revision that produced the response, with the reporting
+  date.
+- `asOf` — the reporting date: the figures describe this day.
 - `freshness` — `Fresh`, `Refreshing`, `Stale`, `Partial`, or `Unavailable`.
 - `warnings` — structured conversion or calculation warnings.
 
@@ -347,6 +360,22 @@ Every API response includes `ResponseMetadata`:
 model these. `Data.Revision.ensureMatching` detects when a refresh produced a
 different revision, which lets paginated screens reset rather than mix rows
 from two journal states.
+
+## Amounts
+
+`Data.Formatting` has three forms:
+
+- **Compact** (`formatBalance`, `formatDecimalDisplay`) — dashboards and lists:
+  two decimals below a thousand, then K/M/B, or K/L/Cr for rupees. The scale is
+  picked after rounding. An amount that would round to zero keeps two significant
+  digits.
+- **Full** (`formatFullAmount`, `formatFullBalance`, `formatFullValue`) — amounts
+  as the ledger holds them: every decimal, at least two and at most 18. A longer
+  tail can only come from a division and is cut to eight decimals.
+- **Rounded** (`formatRoundedBalance`) — converted register amounts: two decimals,
+  or two significant digits for smaller amounts.
+
+An amount displayed as zero has no sign.
 
 ## API boundary
 
@@ -379,9 +408,18 @@ events.addEventListener("revision", (event) =>
 );
 ```
 
-`Main` handles `JournalChanged` by refreshing the current page. `EventSource`
-reconnects on its own, so no retry logic lives in the app. This is what makes an
-open dashboard reflect edits without a manual reload.
+`Main` handles `JournalChanged` through `Page.refresh`, which refetches the
+current page but keeps its query, period, selections, and content; `Page.init` is
+for navigation. A page on the latest period follows to a newer one, unless a
+transaction is open. An open transaction or register entry shows its new contents,
+or closes if it is gone. `Data.Successor` recognises it, as ledger records have no
+identifier: records with equal contents by their order, an edited one by two of date,
+description, and amounts, if exactly one new record shares them. This is what makes an open dashboard reflect edits without a
+manual reload.
+
+`EventSource` reconnects a dropped stream on its own, and the server replays a
+missed change. When it closes for good (any response but 200), `main.js` opens a
+new one after 5 seconds and refreshes the page once it connects.
 
 ## PWA
 
@@ -391,6 +429,7 @@ The frontend is a Progressive Web App:
   URL, Hedger identity.
 - `public/sw.js` — service worker with app-shell caching of static assets, SPA
   fallback for navigation, and `/api/*` bypass (API responses are never cached).
+  Only a successful, non-redirected HTML response replaces the offline shell.
 - `main.js` registers the service worker in production and unregisters/caches-
   clears it in development.
 - `Pwa.elm` models service-worker state (installing, update-ready, controlling)
