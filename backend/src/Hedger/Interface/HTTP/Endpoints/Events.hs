@@ -5,8 +5,6 @@ module Hedger.Interface.HTTP.Endpoints.Events (
     eventsServer,
 ) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (race)
 import Data.ByteString.Builder (Builder, byteString)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Text (Text)
@@ -23,7 +21,6 @@ import Hedger.Application.Events (
     StateSubscription,
     awaitNextState,
     eventStateId,
-    missedState,
     subscribeToStates,
  )
 
@@ -64,12 +61,9 @@ resumptionEvent resumption =
         Missed state -> stateEvent state
 
 nextServerEvent :: HeartbeatInterval -> StateSubscription -> IO ServerEvent
-nextServerEvent (HeartbeatInterval interval) subscription = do
-    result <- race (awaitNextState subscription) (threadDelay interval)
-    case result of
-        Left state -> pure (stateEvent state)
-        Right () ->
-            maybe (CommentEvent (byteString "heartbeat")) stateEvent <$> missedState subscription
+nextServerEvent (HeartbeatInterval interval) subscription =
+    maybe (CommentEvent (byteString "heartbeat")) stateEvent
+        <$> awaitNextState interval subscription
 
 stateEvent :: EventState -> ServerEvent
 stateEvent state =

@@ -1,7 +1,4 @@
 module Hedger.Application.Events (
-    RevisionSubscription,
-    subscribeToRevisions,
-    awaitNextRevision,
     StateSubscription,
     EventState (..),
     EventStateId (..),
@@ -12,6 +9,8 @@ module Hedger.Application.Events (
     missedState,
 ) where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (race)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Time (Day)
@@ -19,16 +18,10 @@ import Data.Time (Day)
 import Hedger.Application.AppM (Env (..), publishedRevision)
 import Hedger.Domain.Snapshot (asOf)
 import Hedger.Infrastructure.SnapshotStore (
-    SnapshotStore,
     SnapshotStoreRead (..),
-    awaitRevisionChange,
     awaitStateChange,
-    currentRevision,
     readGeneration,
  )
-
-data RevisionSubscription
-    = RevisionSubscription SnapshotStore (IORef Text)
 
 data StateSubscription = StateSubscription
     { environment :: Env
@@ -64,18 +57,6 @@ data Resumption
     | -- | The state changed since the one it last saw.
       Missed EventState
 
-subscribeToRevisions :: Env -> IO RevisionSubscription
-subscribeToRevisions environment = do
-    seen <- newIORef =<< currentRevision environment.snapshotStore
-    pure (RevisionSubscription environment.snapshotStore seen)
-
-awaitNextRevision :: RevisionSubscription -> IO Text
-awaitNextRevision (RevisionSubscription store seen) = do
-    lastSeen <- readIORef seen
-    revision <- awaitRevisionChange store lastSeen
-    writeIORef seen revision
-    pure revision
-
 {- | Subscribe to the states published from now on. A client without a last seen
 identifier is connecting for the first time and loads its own data, so the
 current state is not announced to it.
@@ -93,27 +74,33 @@ subscribeToStates environment lastSeen = do
     seenState <- newIORef current
     pure (StateSubscription{environment, seenGeneration, seenState}, resumption)
 
-awaitNextState :: StateSubscription -> IO EventState
-awaitNextState subscription = do
+{- | The next state, or nothing if none came within so many microseconds. The wait
+records nothing: it can be cut short after it saw a change, and a change recorded
+but not returned would never be announced.
+-}
+awaitNextState :: Int -> StateSubscription -> IO (Maybe EventState)
+awaitNextState patience subscription = do
     lastSeen <- readIORef subscription.seenGeneration
-    (generation, published) <- awaitStateChange subscription.environment.snapshotStore lastSeen
-    writeIORef subscription.seenGeneration generation
-    state <- currentState subscription published
-    writeIORef subscription.seenState (eventStateId state)
-    pure state
+    _ <-
+        race
+            (awaitStateChange subscription.environment.snapshotStore lastSeen)
+            (threadDelay patience)
+    missedState subscription
 
-{- | The state, if it changed without the store publishing one. A new day does
-that when it makes an entry dated ahead current, and nothing signals it.
+{- | The state, if one was published since the last call or if it changed without
+that. A new day does the latter when it makes an entry dated ahead current, and
+nothing signals it.
 -}
 missedState :: StateSubscription -> IO (Maybe EventState)
 missedState subscription = do
     (generation, published) <- readGeneration subscription.environment.snapshotStore
-    awaited <- readIORef subscription.seenGeneration
+    lastSeen <- readIORef subscription.seenGeneration
     announced <- readIORef subscription.seenState
     state <- currentState subscription published
-    if generation /= awaited || eventStateId state == announced
+    if generation == lastSeen && eventStateId state == announced
         then pure Nothing
         else do
+            writeIORef subscription.seenGeneration generation
             writeIORef subscription.seenState (eventStateId state)
             pure (Just state)
 

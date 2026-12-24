@@ -4,19 +4,16 @@ module Hedger.Application.EventsSpec (
 
 import Data.ByteString qualified as ByteString
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.Maybe (isJust)
 import Data.Text qualified as Text
 import Data.Time (fromGregorian)
-import System.Timeout (timeout)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertEqual, testCase)
 
 import Hedger.Application.AppM (Env (..))
 import Hedger.Application.Events (
     EventState (EventRevision),
-    awaitNextRevision,
+    awaitNextState,
     missedState,
-    subscribeToRevisions,
     subscribeToStates,
  )
 import Hedger.Domain.Snapshot (Snapshot (..))
@@ -42,7 +39,7 @@ emitsNextRevision = withTemporaryJournal $ \path -> do
                 , ledgerId = "default"
                 , today = fixedToday
                 }
-    subscription <- subscribeToRevisions environment
+    (subscription, _) <- subscribeToStates environment Nothing
     replacement <- ByteString.readFile "test/fixtures/investments.journal"
     ByteString.writeFile (Text.unpack path) replacement
     reloadResult <- reloadSnapshot store
@@ -50,9 +47,12 @@ emitsNextRevision = withTemporaryJournal $ \path -> do
         case reloadResult of
             Left _ -> fail "replacement snapshot load failed"
             Right snapshot -> pure snapshot.revision
-    revision <- timeout 1000000 (awaitNextRevision subscription)
-    assertBool "subscription should not remain blocked" (isJust revision)
-    assertEqual "" (Just expectedRevision) revision
+    state <- awaitNextState 1000000 subscription
+    assertEqual "" (Just (EventRevision expectedRevision)) (withoutDay <$> state)
+  where
+    withoutDay = \case
+        EventRevision revision -> EventRevision (Text.takeWhile (/= '@') revision)
+        other -> other
 
 announcesNewDay :: IO ()
 announcesNewDay = withTemporaryJournal $ \path -> do

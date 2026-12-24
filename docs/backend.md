@@ -39,7 +39,7 @@ backend/src/Hedger/
     Accounts.hs              # account tree and register
     Analytics.hs             # net-worth/cashflow/activity facade
     Common.hs                # shared application helpers, metadata
-    Events.hs                # revision subscription for SSE
+    Events.hs                # state subscription for SSE
     Granularity.hs           # monthly/yearly as a cadence
     Investments.hs           # investment query orchestration
     PageRequest.hs           # shared pagination/date-range parsing
