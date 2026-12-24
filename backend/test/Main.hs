@@ -15,6 +15,7 @@ import Hedger.Domain.AccountSpec (accountSpec)
 import Hedger.Domain.ActivityEventSpec (activityEventSpec)
 import Hedger.Domain.ActivitySpec (activitySpec)
 import Hedger.Domain.CashflowSpec (cashflowSpec)
+import Hedger.Domain.InvestmentPerformanceLawsSpec (investmentPerformanceLawsSpec)
 import Hedger.Domain.InvestmentPerformanceSpec (investmentsSpec)
 import Hedger.Domain.InvestmentSpec (investmentSpec)
 import Hedger.Domain.NetWorthSpec (netWorthSpec)
@@ -37,6 +38,7 @@ main =
             [ configSpec
             , httpEventsSpec
             , investmentsSpec
+            , investmentPerformanceLawsSpec
             , investmentSpec
             , netWorthSpec
             , activityEventSpec

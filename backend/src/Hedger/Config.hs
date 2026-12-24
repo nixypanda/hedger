@@ -187,6 +187,8 @@ data InvestmentsFileConfig = InvestmentsFileConfig
 data GainMappingFileConfig = GainMappingFileConfig
     { assetAccount :: Text
     , gainAccounts :: [Text]
+    , realisedGainAccounts :: Maybe [Text]
+    , feeAccounts :: Maybe [Text]
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass (FromJSON, ToJSON)
@@ -638,12 +640,16 @@ investmentMappingFrom configured = do
     assetAccount <- Investment.mkAssetAccount configured.assetAccount
     performanceAccounts <-
         traverse
-            ( \name -> do
-                account <- Investment.mkAccountName name
-                pure Investment.PerformanceAccount{account, role = Investment.OtherIncome}
+            (uncurry performanceAccount)
+            ( fmap (Investment.OtherIncome,) configured.gainAccounts
+                <> fmap (Investment.RealisedGain,) (orDefault configured.realisedGainAccounts [])
+                <> fmap (Investment.Fee,) (orDefault configured.feeAccounts [])
             )
-            configured.gainAccounts
     pure Investment.InvestmentMapping{assetAccount, performanceAccounts}
+  where
+    performanceAccount role name = do
+        account <- Investment.mkAccountName name
+        pure Investment.PerformanceAccount{account, role}
 
 assetClassMappingFrom :: AssetClassFileConfig -> Either Text Investment.AssetClassMapping
 assetClassMappingFrom configured = do

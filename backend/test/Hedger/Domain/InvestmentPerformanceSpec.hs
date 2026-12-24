@@ -3,33 +3,20 @@ module Hedger.Domain.InvestmentPerformanceSpec (
 ) where
 
 import Control.Monad.IO.Class (liftIO)
-import Data.Decimal (Decimal)
-import Data.List qualified as List
+import Data.Decimal (Decimal, roundTo)
+import Data.Foldable (for_)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Maybe (isJust, maybeToList)
 import Data.Text qualified as Text
+import Data.Text.IO qualified as Text
 import Data.Time (Day, fromGregorian)
-import Hedgehog (Gen, Property, PropertyT, assert, failure, footnote, forAll, property, (===))
+import Hedgehog (Gen, Property, PropertyT, failure, footnote, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
-import Hledger.Data.Transaction (nulltransaction)
-import Hledger.Data.Types qualified as Hledger
-
-import Hedger.Domain.Internal.InvestmentPerformance (
-    Attribution (..),
-    InvestmentPerformanceContext (..),
-    ScopeScan (..),
-    attributedAtWith,
-    externalCashFlowsAtWith,
-    hasAttributablePerformance,
-    holdingsAtWithJournal,
-    holdingsSeriesAtWithJournal,
-    prepareInvestmentPerformance,
-    retainedPerformanceAtWith,
-    scopeScansAt,
- )
+import Hedger.Domain.Internal.InvestmentPerformance (moneyFlowsAt)
 import Hedger.Domain.Investment (
     AssetAccount,
     AssetClass (Cash, Debt, Equity, Hybrid, Other, Property),
@@ -48,22 +35,26 @@ import Hedger.Domain.Investment (
  )
 import Hedger.Domain.InvestmentPerformance (
     InvestmentCompleteness (Complete),
+    InvestmentPerformanceContext,
+    InvestmentRow (..),
     InvestmentSummary,
-    externalCashFlowsAt,
-    investmentAccountsAt,
-    investmentDataTransactions,
-    investmentSummaryAt,
+    InvestmentWarning (..),
+    WarningKind (..),
+    firstInvestmentDay,
+    prepareInvestmentPerformance,
     reportPeriods,
     summariesAtPrepared,
-    summariesAtScopesPrepared,
-    summaryAt,
     summaryAtPrepared,
     summaryAttributedIncome,
     summaryCompleteness,
+    summaryFees,
     summaryGainLoss,
     summaryMarketValue,
+    summaryNetContribution,
     summaryPurchaseCost,
     summaryRealisedGain,
+    summaryRetainedIncome,
+    summaryRowsAt,
     summaryTotalProfit,
     summaryWarnings,
     summaryXirr,
@@ -73,7 +64,7 @@ import Hedger.Domain.Snapshot (Snapshot (..))
 import Hedger.Domain.Xirr (CashFlow, cashFlowAmount, cashFlowDate)
 import Hedger.Generators (displayCommodity, genCadence, genSnapshot)
 import Hedger.Infrastructure.SnapshotStore (loadSnapshot)
-import Hedger.TestHelpers (lastEntryDay)
+import Hedger.TestHelpers (lastEntryDay, withTemporaryDirectory)
 
 investmentsSpec :: TestTree
 investmentsSpec =
@@ -105,8 +96,522 @@ investmentsSpec =
             assetClassAllowlist
         , testCase "settled accounts have complete empty summaries" settledAccount
         , testCase "monthly periods include months without transactions" contiguousMonthlyPeriods
+        , ledgerRuleTests
         , investmentSummaryInvariantsTests
         , generatedBulkEquivalenceTests
+        ]
+
+-- | How each way of writing an entry is read, one small ledger at a time.
+ledgerRuleTests :: TestTree
+ledgerRuleTests =
+    testGroup
+        "ledger rules"
+        [ testCase "units sold and bought back with a booked gain realise it" boughtBack
+        , testCase "a split written as units out and in keeps the cost" replacedBySplit
+        , testCase "a consolidation keeps the cost" consolidated
+        , testCase "a booked gain states the cost of its own holding only" gainOfOneSale
+        , testCase "interest rolled over with a deposit belongs to the new one" rolledOver
+        , testCase "what no child owns has a row of its own" ownRowForTheRest
+        , testCase "an opening balance without a price has no known gain" unpricedOpening
+        , testCase "foreign cash without a price still pays for a holding" unpricedForeignCash
+        , testCase "a holding sold short has no known cost until it is covered" soldShort
+        , testCase "units bought beyond a short start at their own cost" boughtBeyondShort
+        , testCase "a foreign balance recovers from an overdraft" recoveredOverdraft
+        , testCase "a short has no rate of return" shortHasNoRate
+        , testCase "unmapped income next to a sale is its gain" undeclaredGain
+        , testCase "other income next to a sale does not state its cost" saleBesideOtherIncome
+        , testCase "a declared gain account states the cost of one sale" declaredGain
+        , testCase "a dividend before the opening balance keeps the rate" dividendBeforeOpening
+        , testCase "brokerage paid from broker cash is the stock's" brokeragePaidFromBroker
+        , testCase "a short that is partly covered has no known cost" partlyCoveredShort
+        , testCase "income next to an exchange of holdings is pointed out" undeclaredExchangeGain
+        , testCase "a payment without a past price is pointed out" unpricedPastPayment
+        , testCase "a purchase fee stays with the holding bought" purchaseFee
+        , testCase "a purchase may name the money first" moneyNamedFirst
+        , testCase "a mapped write-off is a loss, not a withdrawal" writtenOff
+        , testCase "an unmapped income account is pointed out" unmappedIncome
+        , testCase "an entry counts from its first posting in the portfolio" datedByItsPosting
+        ]
+
+boughtBack :: IO ()
+boughtBack = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:a   -10 XYZ @ 100 INR"
+            , "  assets:investments:a    10 XYZ @ 150 INR"
+            , "  income:gains:a        -500 INR"
+            , "P 2025-02-01 XYZ 150 INR"
+            ]
+    assertEqual "realised gain" (Just 500) (summaryRealisedGain summary)
+    assertEqual "cost" (Just 1500) (summaryPurchaseCost summary)
+    assertEqual "unrealised gain" (Just 0) (summaryGainLoss summary)
+
+replacedBySplit :: IO ()
+replacedBySplit = replacedUnits "20 XYZ @ 75 INR" "XYZ 50 INR"
+
+consolidated :: IO ()
+consolidated = replacedUnits "5 XYZ @ 300 INR" "XYZ 200 INR"
+
+replacedUnits :: Text.Text -> Text.Text -> IO ()
+replacedUnits replacement price = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:a   -10 XYZ @@ 1500 INR"
+            , "  assets:investments:a    " <> replacement
+            , "P 2025-02-01 " <> price
+            ]
+    assertEqual "cost" (Just 1000) (summaryPurchaseCost summary)
+    assertEqual "realised gain" (Just 0) (summaryRealisedGain summary)
+    assertEqual "unrealised gain" (Just 0) (summaryGainLoss summary)
+
+gainOfOneSale :: IO ()
+gainOfOneSale = do
+    context <-
+        ledgerContext
+            [ "2025-01-01"
+            , "  assets:investments:a     4 XYZ @ 10 INR"
+            , "  assets:investments:b     4 OTHER @ 10 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:a    -2 XYZ @ 10 INR"
+            , "  assets:investments:b    -2 OTHER @ 20 INR"
+            , "  assets:cash:bank        80 INR"
+            , "  income:gains:a         -20 INR"
+            ]
+    let figure read' account = read' (summaryAtPrepared context (Just account) ruleDay)
+    assertEqual
+        "realised gains"
+        [Just 20, Just 20]
+        (figure summaryRealisedGain <$> ["assets:investments:a", "assets:investments:b"])
+    assertEqual
+        "remaining costs"
+        [Just 20, Just 20]
+        (figure summaryPurchaseCost <$> ["assets:investments:a", "assets:investments:b"])
+
+rolledOver :: IO ()
+rolledOver = do
+    context <-
+        ledgerContext
+            [ "2025-01-01"
+            , "  assets:investments:fd:old   100000 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:fd:old  -100000 INR"
+            , "  assets:investments:fd:new   107000 INR"
+            , "  income:interest              -7000 INR"
+            ]
+    let summary = summaryAtPrepared context (Just "assets:investments:fd:new") ruleDay
+    assertEqual "cost" (Just 100000) (summaryPurchaseCost summary)
+    assertEqual "retained income" (Just 7000) (summaryRetainedIncome summary)
+    assertEqual "income" (Just 7000) (summaryAttributedIncome summary)
+
+ownRowForTheRest :: IO ()
+ownRowForTheRest = do
+    context <-
+        ledgerContext
+            [ "2025-01-01"
+            , "  assets:investments:fd:old   1000 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:cash:bank              50 INR"
+            , "  income:interest"
+            , "2025-03-01"
+            , "  assets:cash:bank            1000 INR"
+            , "  assets:investments:fd:old"
+            ]
+    let rows = summaryRowsAt context (Just "assets:investments:fd") ruleDay
+    assertEqual
+        "rows with their income"
+        [(ChildAccount "assets:investments:fd:old", Just 0), (NotAttributed, Just 50)]
+        (fmap (fmap summaryAttributedIncome) rows)
+    assertEqual "no return on nothing" [Nothing] [summaryXirr row | (NotAttributed, row) <- rows]
+
+unpricedOpening :: IO ()
+unpricedOpening = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 XYZ"
+            , "  equity:opening"
+            , "2025-02-01"
+            , "  assets:investments:a   -5 XYZ @ 200 INR"
+            , "  assets:cash:bank"
+            , "P 2025-03-01 XYZ 150 INR"
+            ]
+    assertEqual "market value" (Just 750) (summaryMarketValue summary)
+    assertEqual
+        "unknown figures"
+        [Nothing, Nothing, Nothing, Nothing, Nothing]
+        ( ($ summary)
+            <$> [ summaryPurchaseCost
+                , summaryGainLoss
+                , summaryRealisedGain
+                , summaryTotalProfit
+                , summaryXirr
+                ]
+        )
+    assertEqual "warnings" [MissingCost "XYZ"] ((.kind) <$> summaryWarnings summary)
+
+unpricedForeignCash :: IO ()
+unpricedForeignCash = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:cash   2000 EUR"
+            , "  assets:cash:bank       -180000 INR"
+            , "2025-01-02"
+            , "  assets:investments:a        10 XYZ @ 100 EUR"
+            , "  assets:investments:cash  -1000 EUR"
+            , "P 2025-03-01 EUR 100 INR"
+            , "P 2025-03-01 XYZ 120 EUR"
+            ]
+    assertEqual "market value" (Just 220000) (summaryMarketValue summary)
+    assertEqual "total profit" (Just 40000) (summaryTotalProfit summary)
+
+soldShort :: IO ()
+soldShort = do
+    let sale =
+            [ "2025-01-01"
+            , "  assets:investments:a    -5 XYZ @ 200 INR"
+            , "  assets:cash:bank"
+            , "P 2025-01-01 XYZ 200 INR"
+            ]
+        cover =
+            [ "2025-02-01"
+            , "  assets:investments:a     5 XYZ @ 150 INR"
+            , "  assets:cash:bank"
+            ]
+    open <- summaryOfLedger sale
+    assertEqual "open cost" Nothing (summaryPurchaseCost open)
+    assertEqual "open gain" Nothing (summaryRealisedGain open)
+    assertEqual "warnings" [SoldMoreThanHeld "XYZ"] ((.kind) <$> summaryWarnings open)
+    covered <- summaryOfLedger (sale <> cover)
+    assertEqual "covered cost" (Just 0) (summaryPurchaseCost covered)
+    assertEqual "covered gain" (Just 250) (summaryRealisedGain covered)
+
+boughtBeyondShort :: IO ()
+boughtBeyondShort = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    -1 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-01-02"
+            , "  assets:investments:a    11 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "P 2025-01-02 XYZ 100 INR"
+            ]
+    assertEqual "cost" (Just 1000) (summaryPurchaseCost summary)
+    assertEqual "realised gain" (Just 0) (summaryRealisedGain summary)
+    assertEqual "warnings" [] (summaryWarnings summary)
+
+recoveredOverdraft :: IO ()
+recoveredOverdraft = do
+    summary <-
+        summaryOfLedger
+            [ "P 2025-01-01 USD 80 INR"
+            , "2025-01-01"
+            , "  assets:investments:cash   -100 USD"
+            , "  expenses:fees"
+            , "2025-01-02"
+            , "  assets:investments:cash   1000 USD @ 80 INR"
+            , "  assets:cash:bank"
+            , "2025-01-03"
+            , "  assets:investments:cash   1000 USD @ 90 INR"
+            , "  assets:cash:bank"
+            ]
+    assertEqual "cost" (Just 162000) (summaryPurchaseCost summary)
+
+shortHasNoRate :: IO ()
+shortHasNoRate = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    -5 XYZ @ 200 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:a     5 XYZ @ 150 INR"
+            , "  assets:cash:bank"
+            ]
+    assertEqual "profit" (Just 250) (summaryTotalProfit summary)
+    assertEqual "rate" Nothing (summaryXirr summary)
+
+undeclaredGain :: IO ()
+undeclaredGain = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:b    10 AAPL @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:b    -4 AAPL @ 100 INR"
+            , "  assets:cash:bank       600 INR"
+            , "  income:stcg           -200 INR"
+            , "P 2025-02-01 AAPL 150 INR"
+            ]
+    assertEqual "realised gain" (Just 200) (summaryRealisedGain summary)
+    assertEqual "net contribution" (Just 400) (summaryNetContribution summary)
+    assertEqual "profit" (Just 500) (summaryTotalProfit summary)
+    assertEqual
+        "warnings"
+        [UnmappedGainAccount "income:stcg"]
+        ((.kind) <$> summaryWarnings summary)
+
+saleBesideOtherIncome :: IO ()
+saleBesideOtherIncome = do
+    summary <- saleWithIncome "income:bonds"
+    assertEqual "cost" (Just 600) (summaryPurchaseCost summary)
+    assertEqual "realised gain" (Just 270) (summaryRealisedGain summary)
+    assertEqual "unrealised gain" (Just 300) (summaryGainLoss summary)
+
+-- | The account type says that a gain is booked, so the price in the sale is its cost.
+declaredGain :: IO ()
+declaredGain = do
+    summary <- saleWithIncome "income:gains"
+    assertEqual "cost" (Just 400) (summaryPurchaseCost summary)
+    assertEqual "realised gain" (Just 70) (summaryRealisedGain summary)
+    assertEqual "warnings" [] (summaryWarnings summary)
+
+saleWithIncome :: Text.Text -> IO InvestmentSummary
+saleWithIncome income =
+    summaryOfLedger
+        [ "2025-01-01"
+        , "  assets:investments:b    10 AAPL @ 100 INR"
+        , "  assets:cash:bank"
+        , "2025-02-01"
+        , "  assets:investments:b    -4 AAPL @ 150 INR"
+        , "  assets:cash:bank       670 INR"
+        , "  " <> income <> "    -70 INR"
+        , "P 2025-02-01 AAPL 150 INR"
+        ]
+
+dividendBeforeOpening :: IO ()
+dividendBeforeOpening = do
+    context <-
+        ledgerContext
+            [ "2024-12-20"
+            , "  assets:cash:bank          5 INR"
+            , "  income:interest"
+            , "2025-01-01"
+            , "  assets:investments:b     10 AAPL @ 100 INR"
+            , "  equity:opening"
+            , "P 2025-12-01 AAPL 110 INR"
+            ]
+    let summary = summaryAtPrepared context Nothing (fromGregorian 2025 12 1)
+    assertEqual "rate" (Just 0.1159) (roundTo 4 <$> summaryXirr summary)
+
+brokeragePaidFromBroker :: IO ()
+brokeragePaidFromBroker = do
+    context <-
+        ledgerContext
+            [ "2025-01-01"
+            , "  assets:investments:fd:cash    5000 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:fd:stock     10 AAPL @ 100 INR"
+            , "  expenses:tax                    50 INR"
+            , "  assets:investments:fd:cash"
+            ]
+    let rows = summaryRowsAt context (Just "assets:investments:fd") ruleDay
+    assertEqual
+        "rows with their fees"
+        [ (ChildAccount "assets:investments:fd:cash", Just 0)
+        , (ChildAccount "assets:investments:fd:stock", Just 50)
+        ]
+        (fmap (fmap summaryFees) rows)
+
+partlyCoveredShort :: IO ()
+partlyCoveredShort = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a   -10 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-01-02"
+            , "  assets:investments:a     4 XYZ @ 90 INR"
+            , "  assets:cash:bank"
+            , "P 2025-01-02 XYZ 90 INR"
+            ]
+    assertEqual "cost" Nothing (summaryPurchaseCost summary)
+    assertEqual "warnings" [SoldMoreThanHeld "XYZ"] ((.kind) <$> summaryWarnings summary)
+
+undeclaredExchangeGain :: IO ()
+undeclaredExchangeGain = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:a   -10 XYZ @ 100 INR"
+            , "  assets:investments:a     5 OTHER @ 240 INR"
+            , "  income:stcg           -200 INR"
+            , "P 2025-02-01 OTHER 240 INR"
+            ]
+    assertEqual
+        "warnings"
+        [UnmappedIncomeAccount "income:stcg"]
+        ((.kind) <$> summaryWarnings summary)
+
+unpricedPastPayment :: IO ()
+unpricedPastPayment = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 MSFT @ 100 EUR"
+            , "  assets:cash:bank     -1000 EUR"
+            , "2025-02-01"
+            , "  assets:investments:a   -10 MSFT @ 120 EUR"
+            , "  assets:cash:bank      1200 EUR"
+            , "P 2025-03-01 EUR 90 INR"
+            ]
+    assertEqual "profit" Nothing (summaryTotalProfit summary)
+    assertEqual
+        "warnings"
+        [MissingPastPrice "INR" "EUR" (fromGregorian 2025 1 1)]
+        ((.kind) <$> summaryWarnings summary)
+
+purchaseFee :: IO ()
+purchaseFee = do
+    context <-
+        ledgerContext
+            [ "2025-01-01"
+            , "  assets:investments:fd:one   1000 INR"
+            , "  expenses:tax                  20 INR"
+            , "  assets:cash:bank"
+            , "2025-02-01"
+            , "  assets:investments:fd:one     90 INR"
+            , "  expenses:tax                  10 INR"
+            , "  income:interest             -100 INR"
+            ]
+    let rows = summaryRowsAt context (Just "assets:investments:fd") ruleDay
+    assertEqual
+        "rows with their fees"
+        [(ChildAccount "assets:investments:fd:one", Just 30)]
+        (fmap (fmap summaryFees) rows)
+
+moneyNamedFirst :: IO ()
+moneyNamedFirst = do
+    context <-
+        ledgerContext
+            [ "P 2025-01-01 USD 80 INR"
+            , "P 2025-01-01 XYZ 60 USD"
+            , "2025-01-01"
+            , "  assets:investments:cash   1000 USD"
+            , "  equity:opening"
+            , "2025-01-02"
+            , "  assets:investments:cash   -500 USD"
+            , "  assets:investments:a        10 XYZ"
+            ]
+    let figure read' account = read' (summaryAtPrepared context (Just account) ruleDay)
+    assertEqual
+        "the shares cost what was paid"
+        (Just 40000)
+        (figure summaryPurchaseCost "assets:investments:a")
+    assertEqual
+        "the money has no gain"
+        (Just 0)
+        (figure summaryRealisedGain "assets:investments:cash")
+
+writtenOff :: IO ()
+writtenOff = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:a    10 XYZ @ 100 INR"
+            , "  assets:cash:bank"
+            , "P 2025-01-20 XYZ 20 INR"
+            , "2025-02-01"
+            , "  assets:investments:a   -10 XYZ"
+            , "  expenses:written-off    10 XYZ"
+            ]
+    assertEqual "profit" (Just (-1000)) (summaryTotalProfit summary)
+    assertEqual "net contribution" (Just 1000) (summaryNetContribution summary)
+    assertEqual "fees" (Just 200) (summaryFees summary)
+
+unmappedIncome :: IO ()
+unmappedIncome = do
+    summary <-
+        summaryOfLedger
+            [ "2025-01-01"
+            , "  assets:investments:b    1000 INR"
+            , "  income:bonus"
+            ]
+    assertEqual "income" (Just 0) (summaryAttributedIncome summary)
+    assertEqual
+        "warnings"
+        [UnmappedIncomeAccount "income:bonus"]
+        ((.kind) <$> summaryWarnings summary)
+
+datedByItsPosting :: IO ()
+datedByItsPosting = do
+    context <-
+        ledgerContext
+            [ "2027-01-02"
+            , "  assets:investments:a    10 XYZ @ 100 INR  ; date:2025-03-02"
+            , "  assets:cash:bank     -1000 INR            ; date:2025-03-05"
+            ]
+    assertEqual
+        "first day"
+        (Just (fromGregorian 2025 3 2))
+        (firstInvestmentDay context Nothing)
+    assertEqual
+        "cost"
+        (Just 1000)
+        (summaryPurchaseCost (summaryAtPrepared context Nothing (fromGregorian 2025 3 2)))
+
+summaryOfLedger :: [Text.Text] -> IO InvestmentSummary
+summaryOfLedger entries = do
+    context <- ledgerContext entries
+    pure (summaryAtPrepared context Nothing ruleDay)
+
+ruleDay :: Day
+ruleDay = fromGregorian 2025 12 31
+
+ledgerContext :: [Text.Text] -> IO InvestmentPerformanceContext
+ledgerContext entries =
+    withTemporaryDirectory "investment-rules" $ \directory -> do
+        let path = directory <> "/main.journal"
+        Text.writeFile path (Text.unlines (declarations <> entries))
+        loaded <- loadSnapshot (Text.pack path)
+        case loaded of
+            Left problem -> assertFailure (show problem)
+            Right snapshot ->
+                pure $
+                    prepareInvestmentPerformance
+                        snapshot
+                        ruleDay
+                        testAssetClasses
+                        ruleMappings
+                        "INR"
+  where
+    declarations = ["account income:gains  ; type: G", ""]
+
+ruleMappings :: InvestmentMappings
+ruleMappings =
+    mappingsOrEmpty
+        [ InvestmentMapping
+            { assetAccount = assetAccount "assets:investments:a"
+            , performanceAccounts =
+                [ performanceAccount "income:gains:a" RealisedGain
+                , performanceAccount "expenses:written-off" Fee
+                ]
+            }
+        , InvestmentMapping
+            { assetAccount = assetAccount "assets:investments:fd"
+            , performanceAccounts =
+                [ performanceAccount "income:interest" Interest
+                , performanceAccount "expenses:tax" Fee
+                ]
+            }
         ]
 
 retainedFdInterest :: IO ()
@@ -120,7 +625,7 @@ retainedFdInterest = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -165,7 +670,7 @@ descendantFdInterest = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -198,7 +703,7 @@ partialDisposal = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -206,11 +711,9 @@ partialDisposal = do
                         (Just "assets:investments:equity:xyz")
                         (fromGregorian 2026 3 31)
                 flows =
-                    externalCashFlowsAt
+                    flowsIn
                         snapshot
-                        testAssetClasses
                         mappings
-                        "INR"
                         (Just "assets:investments:equity:xyz")
                         (fromGregorian 2026 3 31)
             assertEqual "remaining market value" (Just 900) (summaryMarketValue summary)
@@ -234,7 +737,7 @@ foreignAcquisitionCost = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -258,7 +761,7 @@ foreignCashHistoricalCost = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -287,11 +790,9 @@ externalCashFlows = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let flows =
-                    externalCashFlowsAt
+                    flowsIn
                         snapshot
-                        testAssetClasses
                         mappings
-                        "INR"
                         (Just "assets:investments:fund")
                         (fromGregorian 2025 6 1)
             assertEqual
@@ -314,7 +815,7 @@ summaryXirrAnnualised = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -334,7 +835,7 @@ ambiguousXirr = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let result =
-                    summaryAt
+                    summaryOf
                         snapshot
                         testAssetClasses
                         mappings
@@ -370,7 +871,7 @@ assetClassAllowlist = do
         Left loadError -> assertFailure (show loadError)
         Right snapshot -> do
             let summary =
-                    investmentSummaryAt
+                    summaryOf
                         snapshot
                         assetClasses
                         mappings
@@ -396,7 +897,7 @@ settledAccount = do
                 "settled account completeness"
                 Complete
                 ( summaryCompleteness
-                    ( investmentSummaryAt
+                    ( summaryOf
                         snapshot
                         testAssetClasses
                         emptyInvestmentMappings
@@ -422,6 +923,27 @@ assertAnnualRate label actual lower upper =
         Nothing -> assertFailure (label <> " was unavailable")
         Just value -> assertBool label (value > lower && value < upper)
 
+summaryOf ::
+    Snapshot ->
+    AssetClassMappings ->
+    InvestmentMappings ->
+    Text.Text ->
+    Maybe Text.Text ->
+    Day ->
+    InvestmentSummary
+summaryOf snapshot assetClasses mappings commodity scope day =
+    summaryAtPrepared
+        (prepareInvestmentPerformance snapshot day assetClasses mappings commodity)
+        scope
+        day
+
+flowsIn :: Snapshot -> InvestmentMappings -> Maybe Text.Text -> Day -> Maybe [CashFlow]
+flowsIn snapshot mappings scope day =
+    moneyFlowsAt
+        (prepareInvestmentPerformance snapshot day testAssetClasses mappings "INR")
+        scope
+        day
+
 safeHead :: [value] -> Maybe value
 safeHead [] = Nothing
 safeHead (value : _) = Just value
@@ -432,14 +954,8 @@ contiguousMonthlyPeriods =
         "every month from the first transaction through the latest date"
         ["2025-01", "2025-02", "2025-03", "2025-04"]
         ( (\(key, _, _) -> key)
-            <$> reportPeriods
-                EveryMonth
-                [transactionOn 2025 1 15, transactionOn 2025 4 2]
-                (fromGregorian 2025 4 20)
+            <$> reportPeriods EveryMonth (fromGregorian 2025 1 15) (fromGregorian 2025 4 20)
         )
-
-transactionOn :: Integer -> Int -> Int -> Hledger.Transaction
-transactionOn year month day = nulltransaction{Hledger.tdate = fromGregorian year month day}
 
 equityMapping :: InvestmentMapping
 equityMapping =
@@ -593,61 +1109,6 @@ mappingsOrEmpty mappings =
         Left _ -> emptyInvestmentMappings
         Right value -> value
 
-assertScopeScanMatchesDay ::
-    InvestmentPerformanceContext ->
-    Snapshot ->
-    InvestmentMappings ->
-    Maybe Text.Text ->
-    Day ->
-    ScopeScan ->
-    IO ()
-assertScopeScanMatchesDay context snapshot mappings scope day scan = do
-    let assetClasses = context.assetClasses
-        commodity = context.commodity
-        expectedAccounts = investmentAccountsAt snapshot assetClasses scope day
-        expectedMappingComplete =
-            not (null expectedAccounts)
-                && all (hasAttributablePerformance snapshot mappings day) expectedAccounts
-        expectedRetained =
-            retainedPerformanceAtWith
-                context.valueAt
-                snapshot
-                assetClasses
-                mappings
-                commodity
-                scope
-                day
-        expectedAttributed =
-            attributedAtWith
-                context.valueAt
-                snapshot
-                assetClasses
-                mappings
-                commodity
-                scope
-                day
-        expectedCashFlows =
-            externalCashFlowsAtWith
-                context.valueAt
-                snapshot
-                assetClasses
-                mappings
-                commodity
-                scope
-                day
-        label suffix = "day " <> show day <> " " <> suffix
-    assertEqual (label "accounts") expectedAccounts scan.accounts
-    assertEqual (label "mappingComplete") expectedMappingComplete scan.mappingComplete
-    assertEqual (label "retained") expectedRetained scan.retained
-    assertEqual (label "attributed") expectedAttributed scan.attributed
-    assertEqual
-        (label "cashFlows (multiset)")
-        (sortCashFlows <$> expectedCashFlows)
-        (sortCashFlows <$> scan.cashFlows)
-
-sortCashFlows :: [CashFlow] -> [(Day, Decimal)]
-sortCashFlows = List.sort . fmap (\flow -> (cashFlowDate flow, cashFlowAmount flow))
-
 -- | Compares a per-day reference list with the bulk timeline, day by day.
 assertDaySummariesMatch :: [Day] -> [InvestmentSummary] -> [InvestmentSummary] -> IO ()
 assertDaySummariesMatch days expected actual = do
@@ -715,7 +1176,7 @@ investmentSummaryInvariantsTests =
     testGroup
         "investment summary invariants"
         [ testProperty
-            "summary decomposition recomposes with attribution and retained income"
+            "the parts of value and of profit add up"
             investmentSummaryDecomposition
         , testProperty
             "asset-class labels do not affect attribution"
@@ -730,23 +1191,15 @@ investmentSummaryDecomposition =
         let day = lastEntryDay snapshot
             context = prepareInvestmentPerformance snapshot day assetClasses mappings "INR"
             result = summaryAtPrepared context scope day
-            effectiveRetained =
-                case scopeScansAt context scope [day] of
-                    scan : _ ->
-                        if scan.mappingComplete then scan.retained else Just 0
-                    [] -> Nothing
-            attribution =
-                attributedAtWith
-                    context.valueAt
-                    snapshot
-                    assetClasses
-                    mappings
-                    "INR"
-                    scope
-                    day
+            sumOf = fmap sum . traverse ($ result)
         footnote ("fixture " <> Text.unpack path <> " scope " <> show scope)
-        assertTotalProfitDecomposition result attribution
-        assertMarketCostRetainedIdentity result effectiveRetained
+        for_ (sumOf [summaryPurchaseCost, summaryRetainedIncome, summaryGainLoss]) $ \parts ->
+            summaryMarketValue result === Just parts
+        for_
+            (sumOf [summaryGainLoss, summaryAttributedIncome, summaryRealisedGain, paidFees])
+            $ \parts -> summaryTotalProfit result === Just parts
+  where
+    paidFees = fmap negate . summaryFees
 
 {- | Reclassifying an account from Equity to Debt (or Cash to Other) keeps the
 same account prefixes, so attribution and valuation must not change. Only the
@@ -787,43 +1240,6 @@ loadScenarioSnapshot path = do
             footnote (show loadError)
             failure
         Right snapshot -> pure snapshot
-
-{- | Total profit is unrealised gain plus attributed income, realised gain, and
-fees. The attribution record is withheld when the mapping is incomplete, so a
-missing record leaves this guard unsatisfied.
--}
-assertTotalProfitDecomposition ::
-    InvestmentSummary -> Maybe Attribution -> PropertyT IO ()
-assertTotalProfitDecomposition summary attribution =
-    case ( summaryTotalProfit summary
-         , summaryGainLoss summary
-         , summaryAttributedIncome summary
-         , summaryRealisedGain summary
-         ) of
-        (Just total, Just gain, Just income, Just realised) ->
-            total === gain + income + realised + fees
-        _ -> pure ()
-  where
-    fees = maybe 0 (.fees) attribution
-
-{- | Market value is purchase cost plus unrealised gain plus retained income.
-
-The retained operand must be the summary's own *effective* retained: when the
-mapping is incomplete the summary forces retained to zero and absorbs reinvested
-income into the cost basis, while 'retainedPerformanceAtWith' would still report
-it. Asserting the identity against the unforced retained only holds for complete
-mappings.
--}
-assertMarketCostRetainedIdentity :: InvestmentSummary -> Maybe Decimal -> PropertyT IO ()
-assertMarketCostRetainedIdentity summary retained =
-    case ( summaryMarketValue summary
-         , summaryPurchaseCost summary
-         , summaryGainLoss summary
-         , retained
-         ) of
-        (Just market, Just cost, Just gain, Just retainedIncome) ->
-            market - cost === gain + retainedIncome
-        _ -> pure ()
 
 {- | Asset classes for generated ledgers. 'genSnapshot' builds single-commodity
 transactions against @assets:cash@, @assets:investments@, and @assets:property@,
@@ -879,7 +1295,7 @@ genInvestmentSnapshot :: Gen Snapshot
 genInvestmentSnapshot = Gen.filter hasInvestments genSnapshot
   where
     hasInvestments snapshot =
-        not (null (investmentDataTransactions snapshot generatedAssetClasses Nothing))
+        isJust (firstInvestmentDay (generatedContext snapshot) Nothing)
 
 {- | The generated counterpart of the fixture matrices: over random valid
 single-commodity ledgers, every bulk entry point must equal the singular per-day
@@ -890,37 +1306,9 @@ generatedBulkEquivalenceTests =
     testGroup
         "generated bulk equivalence"
         [ testProperty
-            "holdings series equals per-day holdings"
-            generatedHoldingsSeriesMatches
-        , testProperty
             "summary timeline equals per-day summaries"
             generatedSummariesMatch
-        , testProperty
-            "scope scans equal per-day scope functions"
-            generatedScopeScansMatch
-        , testProperty
-            "latest scope summaries equal singular"
-            generatedScopesSummariesMatch
         ]
-
-generatedHoldingsSeriesMatches :: Property
-generatedHoldingsSeriesMatches =
-    property $ do
-        snapshot <- forAll genInvestmentSnapshot
-        cadence <- forAll genCadence
-        scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope cadence
-            journal = snapshot.journal
-            bulk =
-                holdingsSeriesAtWithJournal
-                    journal
-                    generatedAssetClasses
-                    scope
-                    cadence
-                    days
-            perDay = fmap (holdingsAtWithJournal journal generatedAssetClasses scope) days
-        footnoteGeneratedScenario snapshot scope cadence days
-        bulk === perDay
 
 generatedSummariesMatch :: Property
 generatedSummariesMatch =
@@ -928,47 +1316,12 @@ generatedSummariesMatch =
         snapshot <- forAll genInvestmentSnapshot
         cadence <- forAll genCadence
         scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope cadence
+        let days = generatedDays snapshot scope cadence
             context = generatedContext snapshot
-            bulk = summariesAtPrepared context scope cadence days
+            bulk = summariesAtPrepared context scope days
             perDay = fmap (summaryAtPrepared context scope) days
         footnoteGeneratedScenario snapshot scope cadence days
         liftIO (assertDaySummariesMatch days perDay bulk)
-
-generatedScopeScansMatch :: Property
-generatedScopeScansMatch =
-    property $ do
-        snapshot <- forAll genInvestmentSnapshot
-        cadence <- forAll genCadence
-        scope <- forAll (Gen.element [Nothing, Just "assets:investments"])
-        let days = generatedDays snapshot generatedAssetClasses scope cadence
-            context = generatedContext snapshot
-            scans = scopeScansAt context scope days
-        footnoteGeneratedScenario snapshot scope cadence days
-        length scans === length days
-        liftIO $
-            sequence_
-                [ assertScopeScanMatchesDay context snapshot generatedMappings scope day scan
-                | (day, scan) <- zip days scans
-                ]
-
-generatedScopesSummariesMatch :: Property
-generatedScopesSummariesMatch =
-    property $ do
-        snapshot <- forAll genInvestmentSnapshot
-        let latest = lastEntryDay snapshot
-            context = generatedContext snapshot
-            scopes = [Nothing, Just "assets:investments", Just "assets:property", Nothing]
-            bulk = summariesAtScopesPrepared context latest scopes
-            singular = fmap (\scope -> summaryAtPrepared context scope latest) scopes
-        footnote ("generated scopes: " <> show scopes)
-        fmap fst bulk === scopes
-        assert (null (summariesAtScopesPrepared context latest []))
-        liftIO $
-            sequence_
-                [ assertSummaryWithWarningsEqual ("scope " <> show scope) expected actual
-                | (scope, expected, (_, actual)) <- zip3 scopes singular bulk
-                ]
 
 generatedContext :: Snapshot -> InvestmentPerformanceContext
 generatedContext snapshot =
@@ -979,13 +1332,12 @@ generatedContext snapshot =
         generatedMappings
         displayCommodity
 
-generatedDays ::
-    Snapshot -> AssetClassMappings -> Maybe Text.Text -> Cadence -> [Day]
-generatedDays snapshot assetClasses scope cadence =
-    List.nub [end | (_, _, end) <- reportPeriods cadence transactions latest]
-  where
-    latest = lastEntryDay snapshot
-    transactions = investmentDataTransactions snapshot assetClasses scope
+generatedDays :: Snapshot -> Maybe Text.Text -> Cadence -> [Day]
+generatedDays snapshot scope cadence =
+    [ end
+    | firstDay <- maybeToList (firstInvestmentDay (generatedContext snapshot) scope)
+    , (_, _, end) <- reportPeriods cadence firstDay (lastEntryDay snapshot)
+    ]
 
 footnoteGeneratedScenario ::
     Snapshot -> Maybe Text.Text -> Cadence -> [Day] -> PropertyT IO ()

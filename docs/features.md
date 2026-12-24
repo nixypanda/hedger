@@ -49,7 +49,11 @@ the level of what the user wants, not how it is implemented.
 - As an investor, I want to drill into an account and its children, so that I
   can find what is driving a result.
 - As an investor, I want performance split into attributed income, realised
-  gain, and unrealised gain, so that I understand where it came from.
+  gain, unrealised gain, and fees, so that I understand where it came from.
+- As an investor, I want the money I put in and the income that stayed invested
+  shown separately, so that the figures add up.
+- As an investor, I want sold holdings to keep their past gains and income, so
+  that totals do not change when I sell.
 - As an investor, I want warnings for missing prices, costs, or performance
   mappings, so that I know why a number is partial.
 

@@ -425,10 +425,13 @@ emptySummary : Investments.Summary
 emptySummary =
     { marketValue = Nothing
     , purchaseCost = Nothing
+    , retainedIncome = Nothing
     , gainLoss = Nothing
     , xirr = Nothing
     , attributedIncome = Nothing
     , realisedGain = Nothing
+    , fees = Nothing
+    , netContribution = Nothing
     , totalProfit = Nothing
     , completeness = Unavailable
     }
@@ -880,6 +883,7 @@ investmentMasterDetail layout theme commodity chartWidth selectedMode selected r
 
         history =
             investmentHistoryCard
+                layout
                 theme
                 commodity
                 response.metadata.asOf
@@ -906,7 +910,8 @@ investmentMasterDetail layout theme commodity chartWidth selectedMode selected r
 
 
 investmentHistoryCard :
-    Theme
+    Viewport.ContentLayout
+    -> Theme
     -> String
     -> Maybe Date
     -> Int
@@ -915,18 +920,18 @@ investmentHistoryCard :
     -> Investments.Summary
     -> List Investments.TimelinePoint
     -> Element Msg
-investmentHistoryCard theme commodity asOf chartWidth selectedMode selected summary timeline =
+investmentHistoryCard layout theme commodity asOf chartWidth mode selected summary timeline =
     Surface.card theme
         [ Element.row [ Element.width Element.fill ]
             [ Element.column [ Element.spacing Tokens.space2 ]
                 [ Typography.cardTitle theme "Portfolio history"
                 , investmentCompletenessBadge theme summary.completeness
                 ]
-            , Element.el [ Element.alignRight ] (chartModeControl theme selectedMode)
+            , Element.el [ Element.alignRight ] (chartModeControl theme mode)
             ]
-        , investmentPerformanceChart theme commodity asOf chartWidth selectedMode selected timeline
-        , selectedInvestmentPeriod theme commodity asOf selected timeline
-        , investmentChartLegend theme selectedMode timeline
+        , investmentPerformanceChart theme commodity asOf chartWidth mode selected timeline
+        , investmentBreakdown layout theme commodity asOf selected summary timeline
+        , investmentChartLegend theme mode timeline
         ]
 
 
@@ -1113,22 +1118,6 @@ investmentChartLabelPeriods points =
         |> List.filterMap identity
 
 
-investmentBreakdownMetric : Theme -> String -> String -> Maybe Decimal -> Element msg
-investmentBreakdownMetric theme commodity label value =
-    Element.column
-        [ Element.spacing Tokens.space4
-        , Element.width (Element.fillPortion Tokens.layoutPortionSingle)
-        ]
-        [ Typography.mutedCaption theme label
-        , Element.el
-            (Typography.body
-                ++ Typography.numeric
-                ++ [ Typography.fontWeight Typography.SemiBold ]
-            )
-            (Element.text (Formatting.formatMaybeDecimalDisplay commodity value))
-        ]
-
-
 investmentSummaryGrid :
     Viewport.ContentLayout
     -> Theme
@@ -1245,67 +1234,79 @@ investmentNavigatorPathButton theme label onPress =
 
 investmentNavigatorChild : Theme -> String -> Investments.Child -> Element Msg
 investmentNavigatorChild theme commodity child =
-    Input.button
-        [ Element.width Element.fill
-        , Element.padding Tokens.space8
-        , Border.rounded Tokens.radiusSmall
-        , Element.htmlAttribute (Attr.title ("Open " ++ child.label))
-        , Motion.pressable
-        ]
-        { onPress = Just (AccountSelected child.account)
-        , label =
-            Element.row [ Element.width Element.fill, Element.spacing Tokens.space8 ]
-                [ Icon.view
-                    { icon = investmentAssetClassIcon child.assetClass
-                    , size = Tokens.iconSizeSmall
-                    , color = theme.primary
-                    }
-                , Element.column [ Element.width Element.fill, Element.spacing Tokens.space4 ]
-                    [ Element.el
-                        (Typography.body ++ [ Typography.fontWeight Typography.SemiBold ])
-                        (Element.text child.label)
-                    , Element.wrappedRow
-                        [ Element.width Element.fill
-                        , Element.spacing Tokens.space8
-                        ]
-                        [ investmentCompletenessBadge theme child.summary.completeness
-                        , child.summary.xirr
-                            |> Maybe.map
-                                (\value ->
-                                    Typography.mutedCaption theme
-                                        (Formatting.formatRatePercentage value ++ " XIRR")
-                                )
-                            |> Maybe.withDefault Element.none
-                        ]
-                    ]
-                , Element.column [ Element.alignRight, Element.spacing Tokens.space4 ]
-                    [ Element.el
-                        (Typography.body
-                            ++ Typography.numeric
-                            ++ [ Typography.fontWeight Typography.SemiBold ]
-                        )
-                        (Element.text
-                            (Formatting.formatMaybeDecimalDisplay
-                                commodity
-                                child.summary.marketValue
-                            )
-                        )
-                    , child.allocationPercentage
-                        |> Maybe.map Formatting.formatPercentage
-                        |> Maybe.map (Typography.mutedCaption theme)
-                        |> Maybe.withDefault Element.none
-                    ]
-                , if child.hasChildren then
-                    Icon.view
-                        { icon = Icon.ChevronRight
-                        , size = Tokens.iconSizeCaption
-                        , color = theme.textMuted
-                        }
+    case child.account of
+        Nothing ->
+            Element.el [ Element.width Element.fill, Element.padding Tokens.space8 ]
+                (investmentNavigatorChildRow theme commodity child)
 
-                  else
-                    Element.none
+        Just account ->
+            Input.button
+                [ Element.width Element.fill
+                , Element.padding Tokens.space8
+                , Border.rounded Tokens.radiusSmall
+                , Element.htmlAttribute (Attr.title ("Open " ++ child.label))
+                , Motion.pressable
                 ]
-        }
+                { onPress = Just (AccountSelected account)
+                , label = investmentNavigatorChildRow theme commodity child
+                }
+
+
+investmentNavigatorChildRow : Theme -> String -> Investments.Child -> Element msg
+investmentNavigatorChildRow theme commodity child =
+    Element.row [ Element.width Element.fill, Element.spacing Tokens.space8 ]
+        [ Icon.view
+            { icon =
+                Maybe.map investmentAssetClassIcon child.assetClass
+                    |> Maybe.withDefault Icon.Wallet
+            , size = Tokens.iconSizeSmall
+            , color = theme.primary
+            }
+        , Element.column [ Element.width Element.fill, Element.spacing Tokens.space4 ]
+            [ Element.el
+                (Typography.body ++ [ Typography.fontWeight Typography.SemiBold ])
+                (Element.text child.label)
+            , Element.wrappedRow
+                [ Element.width Element.fill
+                , Element.spacing Tokens.space8
+                ]
+                [ investmentCompletenessBadge theme child.summary.completeness
+                , child.summary.xirr
+                    |> Maybe.map
+                        (\value ->
+                            Typography.mutedCaption theme
+                                (Formatting.formatRatePercentage value ++ " XIRR")
+                        )
+                    |> Maybe.withDefault Element.none
+                ]
+            ]
+        , Element.column [ Element.alignRight, Element.spacing Tokens.space4 ]
+            [ Element.el
+                (Typography.body
+                    ++ Typography.numeric
+                    ++ [ Typography.fontWeight Typography.SemiBold ]
+                )
+                (Element.text
+                    (Formatting.formatMaybeDecimalDisplay
+                        commodity
+                        child.summary.marketValue
+                    )
+                )
+            , child.allocationPercentage
+                |> Maybe.map Formatting.formatPercentage
+                |> Maybe.map (Typography.mutedCaption theme)
+                |> Maybe.withDefault Element.none
+            ]
+        , if child.hasChildren then
+            Icon.view
+                { icon = Icon.ChevronRight
+                , size = Tokens.iconSizeCaption
+                , color = theme.textMuted
+                }
+
+          else
+            Element.none
+        ]
 
 
 investmentAssetClassIcon : Investments.AssetClass -> Icon
@@ -1366,65 +1367,122 @@ investmentCompletenessBadge theme completeness =
             Chip.statusBadge theme Chip.StatusDanger "Unavailable"
 
 
-selectedInvestmentPeriod :
-    Theme
+{-| The figures of the selected period, or the current ones, laid out as sums.
+-}
+investmentBreakdown :
+    Viewport.ContentLayout
+    -> Theme
     -> String
     -> Maybe Date
     -> Maybe String
+    -> Investments.Summary
     -> List Investments.TimelinePoint
     -> Element msg
-selectedInvestmentPeriod theme commodity asOf selected points =
+investmentBreakdown layout theme commodity asOf selected current points =
     let
         selectedPoint =
             selected
                 |> Maybe.andThen
                     (\period -> points |> List.filter (.period >> (==) period) |> List.head)
-    in
-    case selectedPoint of
-        Nothing ->
-            Element.none
 
-        Just point ->
-            Element.column
-                [ Element.width Element.fill
-                , Element.spacing Tokens.space8
-                , Element.padding Tokens.space12
-                , Background.color theme.primarySoft
-                , Border.rounded Tokens.radiusControl
-                ]
-                [ Element.row [ Element.width Element.fill ]
-                    [ Element.el
-                        (Typography.body ++ [ Typography.fontWeight Typography.SemiBold ])
-                        (Element.text ("Selected " ++ PeriodLabel.title asOf point))
-                    , Element.el [ Element.alignRight ]
-                        (investmentCompletenessBadge theme point.summary.completeness)
+        ( title, summary ) =
+            case selectedPoint of
+                Just point ->
+                    ( "Selected " ++ PeriodLabel.title asOf point, point.summary )
+
+                Nothing ->
+                    ( "Current figures", current )
+
+        statements =
+            [ investmentStatement theme
+                commodity
+                { parts =
+                    [ ( "Invested capital", summary.purchaseCost )
+                    , ( "Retained income", summary.retainedIncome )
+                    , ( "Unrealised gain", summary.gainLoss )
                     ]
-                , Element.column [ Element.width Element.fill, Element.spacing Tokens.space8 ]
-                    [ Element.row [ Element.width Element.fill, Element.spacing Tokens.space16 ]
-                        [ investmentBreakdownMetric
-                            theme
-                            commodity
-                            "Invested capital"
-                            point.summary.purchaseCost
-                        , investmentBreakdownMetric
-                            theme
-                            commodity
-                            "Unrealised gain"
-                            point.summary.gainLoss
-                        ]
-                    , Element.row [ Element.width Element.fill, Element.spacing Tokens.space16 ]
-                        [ investmentBreakdownMetric theme
-                            commodity
-                            "Attributed income"
-                            point.summary.attributedIncome
-                        , investmentBreakdownMetric
-                            theme
-                            commodity
-                            "Realised gain"
-                            point.summary.realisedGain
-                        ]
+                , total = ( "Portfolio value", summary.marketValue )
+                }
+            , investmentStatement theme
+                commodity
+                { parts =
+                    [ ( "Unrealised gain", summary.gainLoss )
+                    , ( "Realised gain", summary.realisedGain )
+                    , ( "Attributed income", summary.attributedIncome )
+                    , ( "Fees", Maybe.map Decimal.negate summary.fees )
                     ]
+                , total = ( "Total profit", summary.totalProfit )
+                }
+            , investmentStatement theme
+                commodity
+                { parts =
+                    [ ( "Net contribution", summary.netContribution )
+                    , ( "Total profit", summary.totalProfit )
+                    ]
+                , total = ( "Portfolio value", summary.marketValue )
+                }
+            ]
+    in
+    Element.column
+        [ Element.width Element.fill
+        , Element.spacing Tokens.space12
+        , Element.padding Tokens.space12
+        , Background.color theme.primarySoft
+        , Border.rounded Tokens.radiusControl
+        ]
+        [ Element.row [ Element.width Element.fill ]
+            [ Element.el
+                (Typography.body ++ [ Typography.fontWeight Typography.SemiBold ])
+                (Element.text title)
+            , Element.el [ Element.alignRight ]
+                (investmentCompletenessBadge theme summary.completeness)
+            ]
+        , if layout == Viewport.Wide then
+            Element.row [ Element.width Element.fill, Element.spacing Tokens.space24 ] statements
+
+          else
+            Element.column [ Element.width Element.fill, Element.spacing Tokens.space16 ] statements
+        ]
+
+
+investmentStatement :
+    Theme
+    -> String
+    ->
+        { parts : List ( String, Maybe Decimal )
+        , total : ( String, Maybe Decimal )
+        }
+    -> Element msg
+investmentStatement theme commodity { parts, total } =
+    let
+        line weight ( label, value ) =
+            Element.row [ Element.width Element.fill, Element.spacing Tokens.space8 ]
+                [ Typography.mutedCaption theme label
+                , Element.el
+                    (Typography.caption
+                        ++ Typography.numeric
+                        ++ [ Element.alignRight, Typography.fontWeight weight ]
+                    )
+                    (Element.text
+                        (value
+                            |> Maybe.map
+                                (\amount ->
+                                    Formatting.formatRoundedBalance
+                                        { commodity = commodity, quantity = amount }
+                                )
+                            |> Maybe.withDefault "—"
+                        )
+                    )
                 ]
+    in
+    Element.column
+        [ Element.width Element.fill
+        , Element.alignTop
+        , Element.spacing Tokens.space8
+        ]
+        (List.map (line Typography.Medium) parts
+            ++ [ Surface.hairline theme, line Typography.SemiBold total ]
+        )
 
 
 investmentChartLegend : Theme -> ChartMode -> List Investments.TimelinePoint -> Element msg

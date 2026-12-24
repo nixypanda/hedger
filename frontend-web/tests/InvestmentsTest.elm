@@ -29,11 +29,11 @@ suite =
                             , profit = response.summary.totalProfit
                             , xirr = response.summary.xirr |> Maybe.map Decimal.toString
                             , periods = List.length response.timeline
-                            , child = response.children |> List.head |> Maybe.map .account
+                            , child = response.children |> List.head |> Maybe.andThen .account
                             , childAssetClass =
                                 response.children
                                     |> List.head
-                                    |> Maybe.map .assetClass
+                                    |> Maybe.andThen .assetClass
                             , childAllocation =
                                 response.children
                                     |> List.head
@@ -59,9 +59,17 @@ suite =
                             , childAssetClass = Just Investments.Equity
                             , childAllocation = Just "100"
                             , assetClassTarget = Just "60"
-                            , warning = Just "missing-performance-mapping"
+                            , warning = Just "missing-price"
                             }
                         )
+        , test "a row without an account decodes as owned by no child" <|
+            \_ ->
+                fixture
+                    |> String.replace "\"account\": \"assets:investments:equity\",\n    \"label\""
+                        "\"account\": null, \"label\""
+                    |> Decode.decodeString Investments.decoder
+                    |> Result.map (.children >> List.map .account)
+                    |> Expect.equal (Ok [ Nothing ])
         , test "granularity and drilldown selections update request state" <|
             \_ ->
                 let
@@ -267,10 +275,13 @@ fixture =
   "summary": {
     "marketValue": "18000",
     "purchaseCost": "15000",
+    "retainedIncome": "0",
     "gainLoss": "3000",
     "xirr": "0.2",
     "attributedIncome": null,
     "realisedGain": null,
+    "fees": "0",
+    "netContribution": null,
     "totalProfit": null,
     "completeness": "partial"
   },
@@ -279,10 +290,13 @@ fixture =
     "startDate": "2026-03-01",
     "marketValue": "18000",
     "purchaseCost": "15000",
+    "retainedIncome": "0",
     "gainLoss": "3000",
     "xirr": "0.2",
     "attributedIncome": null,
     "realisedGain": null,
+    "fees": "0",
+    "netContribution": null,
     "totalProfit": null,
     "completeness": "partial"
   }],
@@ -299,10 +313,13 @@ fixture =
     "summary": {
       "marketValue": "18000",
       "purchaseCost": "15000",
+      "retainedIncome": "0",
       "gainLoss": "3000",
       "xirr": "0.2",
       "attributedIncome": null,
       "realisedGain": null,
+      "fees": "0",
+      "netContribution": null,
       "totalProfit": null,
       "completeness": "partial"
     },
@@ -311,8 +328,8 @@ fixture =
     "allocationPercentage": "100"
   }],
   "warnings": [{
-    "kind": "missing-performance-mapping",
+    "kind": "missing-price",
     "account": "assets:investments:equity",
-    "message": "Income and realised gains are not linked."
+    "message": "No price is known."
   }]
 }"""

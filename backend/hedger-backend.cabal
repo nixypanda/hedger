@@ -61,8 +61,11 @@ library
     Hedger.Domain.Internal.Currency
     Hedger.Domain.Internal.InvestmentPerformance
     Hedger.Domain.Internal.NetWorth
+    Hedger.Domain.Internal.PortfolioHistory
+    Hedger.Domain.Internal.Position
     Hedger.Domain.Internal.Transaction
     Hedger.Domain.Internal.TransactionEffects
+    Hedger.Domain.Internal.Worth
     Hedger.Domain.Investment
     Hedger.Domain.InvestmentPerformance
     Hedger.Domain.NetWorth
@@ -151,6 +154,7 @@ test-suite hedger-backend-test
     Hedger.Domain.ActivityEventSpec
     Hedger.Domain.ActivitySpec
     Hedger.Domain.CashflowSpec
+    Hedger.Domain.InvestmentPerformanceLawsSpec
     Hedger.Domain.InvestmentPerformanceSpec
     Hedger.Domain.InvestmentSpec
     Hedger.Domain.NetWorthSpec

@@ -7,11 +7,10 @@ import Control.Exception (evaluate)
 import Data.Aeson qualified as Aeson
 import Data.ByteString.Lazy qualified as LazyByteString
 import Data.Decimal (Decimal)
-import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text qualified as Text
 import Data.Time (Day, addDays, fromGregorian)
@@ -140,7 +139,6 @@ fixtureBenchmarks (name, path) =
     env (loadFixtureInput path) $ \input ->
         let snapshot = input.snapshot
             classify = classifierFor snapshot
-            context = prepareContext snapshot
          in bgroup
                 name
                 [ bgroup
@@ -151,17 +149,17 @@ fixtureBenchmarks (name, path) =
                     ]
                 , bgroup
                     "investments"
-                    [ bench "current" $ nf (summaryWeight . investmentSummary snapshot) input.latest
-                    , bench "drill-down-singular-reference" $
-                        nf
-                            (sum . fmap summaryWeight . investmentDrillDownSingular snapshot)
-                            input.latest
+                    [ -- The snapshot is the argument, or iterations would share its history.
+                      bench "current" $
+                        nf (summaryWeight . (`investmentSummary` input.latest)) snapshot
                     , bench "drill-down-latest" $
                         nf
-                            (sum . fmap summaryWeight . investmentDrillDown snapshot)
-                            input.latest
+                            (sum . fmap summaryWeight . (`investmentDrillDown` input.latest))
+                            snapshot
                     , bench "monthly-24" $
-                        nf (sum . fmap summaryWeight . investmentSummaries snapshot) input.monthEnds
+                        nf
+                            (sum . fmap summaryWeight . (`investmentSummaries` input.monthEnds))
+                            snapshot
                     ]
                 , bgroup
                     "application"
@@ -170,36 +168,7 @@ fixtureBenchmarks (name, path) =
                     ]
                 , bgroup
                     "investment-parts"
-                    [ bench "prepare" $ nf prepareWeight snapshot
-                    , bench "timeline-holdings-market" $
-                        nf (forceAmountsList . timelineHoldingsMarket context) input.monthEnds
-                    , bench "timeline-holdings-cost" $
-                        nf (forceAmountsList . timelineHoldingsCost context) input.monthEnds
-                    , bench "timeline-scope-scan" $
-                        nf
-                            (scopeScansWeight . Performance.scopeScansAt context Nothing)
-                            input.monthEnds
-                    , bench "drill-down-scope-scans" $
-                        nf
-                            ( scopeScansWeight
-                                . Performance.scopeScansForScopesAt
-                                    context
-                                    (investmentDrillDownScopes snapshot input.latest)
-                            )
-                            input.latest
-                    , bench "holdings-market" $
-                        nf (forceAmounts . holdingsMarketAt snapshot) input.latest
-                    , bench "holdings-cost" $
-                        nf (forceAmounts . holdingsCostAt context) input.latest
-                    , bench "accounts" $ nf (investmentAccountsCount snapshot) input.latest
-                    , bench "mapping-complete" $
-                        nf (fromEnum . mappingCompleteAt snapshot) input.latest
-                    , bench "retained" $
-                        nf (decimalWeight . retainedComponent context snapshot) input.latest
-                    , bench "attributed" $
-                        nf (attributionWeight . attributedComponent context snapshot) input.latest
-                    , bench "cash-flows" $
-                        nf (cashFlowsWeight . cashFlowsComponent context snapshot) input.latest
+                    [ bench "history" $ nf (historyWeight . prepareContext) snapshot
                     , bench "xirr-solve" $ nf xirrWeight input.investmentCashFlows
                     ]
                 , bgroup
@@ -339,15 +308,16 @@ loadFixtureInput path = do
                 , ledgerId = "benchmark"
                 , today = pure latest
                 }
-        transactions =
-            Performance.investmentDataTransactions snapshot benchmarkAssetClassMappings Nothing
         monthEnds =
-            (\(_, _, end) -> end) <$> Performance.reportPeriods EveryMonth transactions latest
+            [ end
+            | firstDay <- maybeToList (Performance.firstInvestmentDay context Nothing)
+            , (_, _, end) <- Performance.reportPeriods EveryMonth firstDay latest
+            ]
         current = investmentSummary snapshot latest
         context = prepareContext snapshot
         terminal = Xirr.cashFlow latest (fromMaybe 0 (Performance.summaryMarketValue current))
         investmentCashFlows =
-            fromMaybe [] (cashFlowsComponent context snapshot latest) <> [terminal]
+            fromMaybe [] (Performance.moneyFlowsAt context Nothing latest) <> [terminal]
     _ <- evaluate (length (show configuration))
     _ <- evaluate environment
     case Performance.summaryMarketValue current of
@@ -425,49 +395,19 @@ queryWeight snapshot query =
 
 -- * Investments
 investmentSummary :: Snapshot -> Day -> Performance.InvestmentSummary
-investmentSummary snapshot day =
-    Performance.investmentSummaryAt
-        snapshot
-        benchmarkAssetClassMappings
-        benchmarkMappings
-        "INR"
-        Nothing
-        day
+investmentSummary snapshot = Performance.summaryAtPrepared (prepareContext snapshot) Nothing
 
 investmentSummaries :: Snapshot -> [Day] -> [Performance.InvestmentSummary]
-investmentSummaries snapshot days =
-    let context =
-            Performance.prepareInvestmentPerformance
-                snapshot
-                (lastEntryDay snapshot)
-                benchmarkAssetClassMappings
-                benchmarkMappings
-                "INR"
-     in Performance.summariesAtPrepared context Nothing EveryMonth days
+investmentSummaries snapshot = Performance.summariesAtPrepared (prepareContext snapshot) Nothing
 
 investmentDrillDown :: Snapshot -> Day -> [Performance.InvestmentSummary]
 investmentDrillDown snapshot day =
-    snd
-        <$> Performance.summariesAtScopesPrepared
-            context
-            day
-            (investmentDrillDownScopes snapshot day)
+    fmap snd (Performance.summaryRowsAt context Nothing day)
+        <> fmap
+            (\scope -> Performance.summaryAtPrepared context scope day)
+            (Nothing : allocationScopes)
   where
     context = prepareContext snapshot
-
-investmentDrillDownSingular :: Snapshot -> Day -> [Performance.InvestmentSummary]
-investmentDrillDownSingular snapshot day =
-    fmap
-        (\scope -> Performance.summaryAtPrepared context scope day)
-        (investmentDrillDownScopes snapshot day)
-  where
-    context = prepareContext snapshot
-
-investmentDrillDownScopes :: Snapshot -> Day -> [Maybe Text.Text]
-investmentDrillDownScopes snapshot day = List.nub (Nothing : fmap Just children <> allocationScopes)
-  where
-    accounts = Performance.investmentAccountsAt snapshot benchmarkAssetClassMappings Nothing day
-    children = Performance.childrenOf Nothing accounts
     allocationScopes =
         [ Just (Investment.assetAccountText prefix)
         | mapping <- Investment.assetClassMappingsList benchmarkAssetClassMappings
@@ -483,104 +423,14 @@ prepareContext snapshot =
         benchmarkMappings
         "INR"
 
-prepareWeight :: Snapshot -> Int
-prepareWeight snapshot =
-    forcePostingContents (Hledger.jtxns (prepareContext snapshot).historicalCostJournal)
-
-mappingCompleteAt :: Snapshot -> Day -> Bool
-mappingCompleteAt snapshot day =
-    not (null accounts)
-        && all (Performance.hasAttributablePerformance snapshot benchmarkMappings day) accounts
-  where
-    accounts = Performance.investmentAccountsAt snapshot benchmarkAssetClassMappings Nothing day
-
-holdingsMarketAt :: Snapshot -> Day -> Hledger.MixedAmount
-holdingsMarketAt snapshot = Performance.holdingsAt snapshot benchmarkAssetClassMappings Nothing
-
-holdingsCostAt :: Performance.InvestmentPerformanceContext -> Day -> Hledger.MixedAmount
-holdingsCostAt context =
-    Performance.holdingsAtWithJournal
-        context.historicalCostJournal
-        benchmarkAssetClassMappings
-        Nothing
-
-investmentAccountsCount :: Snapshot -> Day -> Int
-investmentAccountsCount snapshot day =
-    length (Performance.investmentAccountsAt snapshot benchmarkAssetClassMappings Nothing day)
-
-retainedComponent :: Performance.InvestmentPerformanceContext -> Snapshot -> Day -> Maybe Decimal
-retainedComponent context snapshot =
-    Performance.retainedPerformanceAtWith
-        context.valueAt
-        snapshot
-        benchmarkAssetClassMappings
-        benchmarkMappings
-        "INR"
-        Nothing
-
-attributedComponent ::
-    Performance.InvestmentPerformanceContext ->
-    Snapshot ->
-    Day ->
-    Maybe Performance.Attribution
-attributedComponent context snapshot =
-    Performance.attributedAtWith
-        context.valueAt
-        snapshot
-        benchmarkAssetClassMappings
-        benchmarkMappings
-        "INR"
-        Nothing
-
-cashFlowsComponent ::
-    Performance.InvestmentPerformanceContext -> Snapshot -> Day -> Maybe [Xirr.CashFlow]
-cashFlowsComponent context snapshot =
-    Performance.externalCashFlowsAtWith
-        context.valueAt
-        snapshot
-        benchmarkAssetClassMappings
-        benchmarkMappings
-        "INR"
-        Nothing
-
 decimalWeight :: Maybe Decimal -> Int
 decimalWeight = length . show
 
-attributionWeight :: Maybe Performance.Attribution -> Int
-attributionWeight = length . show
-
-cashFlowsWeight :: Maybe [Xirr.CashFlow] -> Int
-cashFlowsWeight = length . show
-
-forceAmountsList :: [Hledger.MixedAmount] -> Int
-forceAmountsList = sum . fmap forceAmounts
-
-scopeScansWeight :: [Performance.ScopeScan] -> Int
-scopeScansWeight = sum . fmap scopeScanWeight
-
-scopeScanWeight :: Performance.ScopeScan -> Int
-scopeScanWeight scan =
-    sum (Text.length <$> scan.accounts)
-        + fromEnum scan.mappingComplete
-        + decimalWeight scan.retained
-        + attributionWeight scan.attributed
-        + cashFlowsWeight scan.cashFlows
-
-timelineHoldingsMarket :: Performance.InvestmentPerformanceContext -> [Day] -> [Hledger.MixedAmount]
-timelineHoldingsMarket context =
-    Performance.holdingsSeriesAtWithJournal
-        context.snapshot.journal
-        context.assetClasses
-        Nothing
-        EveryMonth
-
-timelineHoldingsCost :: Performance.InvestmentPerformanceContext -> [Day] -> [Hledger.MixedAmount]
-timelineHoldingsCost context =
-    Performance.holdingsSeriesAtWithJournal
-        context.historicalCostJournal
-        context.assetClasses
-        Nothing
-        EveryMonth
+-- | Forces the whole history without solving for a return, which has its own benchmark.
+historyWeight :: Performance.InvestmentPerformanceContext -> Int
+historyWeight context =
+    length (Performance.investmentAccountsAt context Nothing (fromGregorian 9999 12 31))
+        + length (show (Performance.moneyFlowsAt context Nothing (fromGregorian 9999 12 31)))
 
 summaryWeight :: Performance.InvestmentSummary -> Int
 summaryWeight summary =
@@ -588,7 +438,10 @@ summaryWeight summary =
         [ length (show (Performance.summaryMarketValue summary))
         , length (show (Performance.summaryPurchaseCost summary))
         , length (show (Performance.summaryGainLoss summary))
+        , length (show (Performance.summaryRetainedIncome summary))
         , length (show (Performance.summaryXirr summary))
+        , length (show (Performance.summaryFees summary))
+        , length (show (Performance.summaryNetContribution summary))
         , length (show (Performance.summaryAttributedIncome summary))
         , length (show (Performance.summaryRealisedGain summary))
         , length (show (Performance.summaryTotalProfit summary))
@@ -650,8 +503,7 @@ breadcrumbWeight breadcrumb = Text.length breadcrumb.account + Text.length bread
 
 investmentChildWeight :: Investments.InvestmentChild -> Int
 investmentChildWeight child =
-    Text.length child.account
-        + Text.length child.label
+    length (show child.row)
         + summaryWeight child.summary
         + fromEnum child.hasChildren
         + length (show child.assetClass)

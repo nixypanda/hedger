@@ -45,3 +45,6 @@ investments:
       gainAccounts:
         - "income:dividend:india"
         - "income:dividend:us"
+      feeAccounts:
+        - "expenses:financial:brokerage:india"
+        - "expenses:financial:brokerage:us"

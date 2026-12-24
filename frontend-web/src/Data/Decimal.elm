@@ -1,4 +1,4 @@
-module Data.Decimal exposing (Decimal, decoder, fromString, toFloat, toString, zero)
+module Data.Decimal exposing (Decimal, decoder, fromString, negate, toFloat, toString, zero)
 
 import Json.Decode as Decode exposing (Decoder)
 
@@ -10,6 +10,18 @@ type Decimal
 zero : Decimal
 zero =
     Decimal "0"
+
+
+negate : Decimal -> Decimal
+negate (Decimal raw) =
+    if String.startsWith "-" raw then
+        Decimal (String.dropLeft 1 raw)
+
+    else if String.all (\char -> char == '0' || char == '.') raw then
+        Decimal raw
+
+    else
+        Decimal ("-" ++ raw)
 
 
 fromString : String -> Result String Decimal

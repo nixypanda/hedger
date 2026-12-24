@@ -275,11 +275,14 @@ Income/expense analytics. Fetches `POST /api/v1/ledgers/{id}/cashflow/query`.
 
 Investment performance tracker. Fetches `POST /api/v1/ledgers/{id}/investments/query`.
 
-- Portfolio KPI cards: market value, purchase cost, gain/loss, total profit.
+- Portfolio KPI cards: market value, return since inception, total profit.
 - Performance chart (market value and purchase cost over time).
 - Monthly/yearly granularity toggle and synchronized period selection.
-- Account drill-down with breadcrumbs and child holdings.
-- Performance breakdown: attributed income, realised gain, unrealised gain.
+- Account drill-down with breadcrumbs and child holdings, including closed ones. A "Not
+  attributed" row holds what no child account owns and cannot be opened.
+- Breakdown of the selected period as three sums with unabbreviated amounts: capital,
+  retained income and unrealised gain make up the value; gains, income and fees make up the
+  profit; net contribution and profit make up the value.
 - Completeness badges (complete/partial/unavailable) and warnings.
 
 ### Account tree (`Page.Account`)

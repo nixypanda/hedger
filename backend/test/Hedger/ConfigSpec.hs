@@ -2,7 +2,7 @@ module Hedger.ConfigSpec (
     configSpec,
 ) where
 
-import Control.Exception (IOException, catch, finally)
+import Control.Exception (finally)
 import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
@@ -20,7 +20,6 @@ import System.Directory (
     getTemporaryDirectory,
     removeDirectoryRecursive,
     removeFile,
-    withCurrentDirectory,
  )
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
@@ -76,6 +75,8 @@ configSpec =
         , testCase "rejects unsupported configuration versions" rejectsUnsupportedVersion
         , testCase "rejects malformed YAML sections" rejectsMalformedSections
         , testCase "allows empty gain-account lists" allowsEmptyGainAccounts
+        , testCase "tells realised gains and fees from income" loadsPerformanceRoles
+        , testCase "rejects an unknown key in a gain mapping" rejectsUnknownMappingKey
         , testCase "rejects unsupported asset class kinds" rejectsUnsupportedAssetClassKind
         , testCase "rejects asset class mappings without prefixes" rejectsEmptyAssetClassPrefixes
         , testCase "rejects duplicate asset class prefixes" rejectsDuplicateAssetClassPrefix
@@ -248,6 +249,49 @@ loadsGainMappings = do
         "gain accounts"
         ["income:dividend:india", "income:dividend:us"]
         (Investment.accountNameText . (.account) <$> mapping.performanceAccounts)
+
+loadsPerformanceRoles :: IO ()
+loadsPerformanceRoles = do
+    config <-
+        requireConfig
+            ( parseConfig
+                ( Just . gainMappingConfig $
+                    [ "realisedGainAccounts: [\"income:gains\"]"
+                    , "feeAccounts: [\"expenses:brokerage\"]"
+                    ]
+                )
+                ["--journal", "fixture.journal"]
+            )
+    assertEqual
+        "roles"
+        ( Just
+            [ ("income:dividend", Investment.OtherIncome)
+            , ("income:gains", Investment.RealisedGain)
+            , ("expenses:brokerage", Investment.Fee)
+            ]
+        )
+        ( fmap (\performance -> (Investment.accountNameText performance.account, performance.role))
+            . (.performanceAccounts)
+            <$> Investment.mappingForAccount "assets:equity" config.investmentMappings
+        )
+
+rejectsUnknownMappingKey :: IO ()
+rejectsUnknownMappingKey =
+    assertBool "a misspelt key" . isLeft $
+        parseConfig
+            (Just (gainMappingConfig ["realizedGainAccounts: [\"income:gains\"]"]))
+            ["--journal", "fixture.journal"]
+
+gainMappingConfig :: [ByteString] -> ByteString
+gainMappingConfig settings =
+    ByteString.unlines $
+        [ "version: 1"
+        , "investments:"
+        , "  gainMappings:"
+        , "    - assetAccount: \"assets:equity\""
+        , "      gainAccounts: [\"income:dividend\"]"
+        ]
+            <> fmap ("      " <>) settings
 
 loadsAssetClassMappings :: IO ()
 loadsAssetClassMappings = do

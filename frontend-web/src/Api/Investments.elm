@@ -33,10 +33,13 @@ type alias Request =
 type alias Summary =
     { marketValue : Maybe Decimal
     , purchaseCost : Maybe Decimal
+    , retainedIncome : Maybe Decimal
     , gainLoss : Maybe Decimal
     , xirr : Maybe Decimal
     , attributedIncome : Maybe Decimal
     , realisedGain : Maybe Decimal
+    , fees : Maybe Decimal
+    , netContribution : Maybe Decimal
     , totalProfit : Maybe Decimal
     , completeness : Completeness
     }
@@ -55,12 +58,14 @@ type alias Breadcrumb =
     }
 
 
+{-| Without an account, the row stands for what no child account owns.
+-}
 type alias Child =
-    { account : String
+    { account : Maybe String
     , label : String
     , summary : Summary
     , hasChildren : Bool
-    , assetClass : AssetClass
+    , assetClass : Maybe AssetClass
     , allocationPercentage : Maybe Decimal
     }
 
@@ -133,10 +138,13 @@ summaryDecoder =
     Decode.succeed Summary
         |> required "marketValue" (Decode.nullable Decimal.decoder)
         |> required "purchaseCost" (Decode.nullable Decimal.decoder)
+        |> required "retainedIncome" (Decode.nullable Decimal.decoder)
         |> required "gainLoss" (Decode.nullable Decimal.decoder)
         |> required "xirr" (Decode.nullable Decimal.decoder)
         |> required "attributedIncome" (Decode.nullable Decimal.decoder)
         |> required "realisedGain" (Decode.nullable Decimal.decoder)
+        |> required "fees" (Decode.nullable Decimal.decoder)
+        |> required "netContribution" (Decode.nullable Decimal.decoder)
         |> required "totalProfit" (Decode.nullable Decimal.decoder)
         |> required "completeness" Completeness.decoder
 
@@ -159,11 +167,11 @@ breadcrumbDecoder =
 childDecoder : Decoder Child
 childDecoder =
     Decode.map6 Child
-        (Decode.field "account" Decode.string)
+        (Decode.field "account" (Decode.nullable Decode.string))
         (Decode.field "label" Decode.string)
         (Decode.field "summary" summaryDecoder)
         (Decode.field "hasChildren" Decode.bool)
-        (Decode.field "assetClass" assetClassDecoder)
+        (Decode.field "assetClass" (Decode.nullable assetClassDecoder))
         (Decode.field "allocationPercentage" (Decode.nullable Decimal.decoder))
 
 

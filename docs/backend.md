@@ -17,7 +17,7 @@ backend/src/Hedger/
     Cashflow.hs              # income/expense period reports
     Error.hs                 # domain error types
     Investment.hs            # investment and asset-class mappings
-    InvestmentPerformance.hs # cost basis, return, gain attribution
+    InvestmentPerformance.hs # what each scope is worth, cost, earned, and returned
     NetWorth.hs              # balance-sheet stock and return decomposition
     Period.hs                # cadence and period math
     Snapshot.hs              # the immutable snapshot record
@@ -28,11 +28,14 @@ backend/src/Hedger/
       Account.hs             # account tree internals
       Cashflow.hs            # cashflow report internals
       Currency.hs            # ISO 4217 codes
-      InvestmentPerformance.hs
+      InvestmentPerformance.hs # figures per scope and day, read from the history
       NetWorth.hs
       PeriodReport.hs
+      PortfolioHistory.hs    # one pass over the transactions: positions and figures
+      Position.hs            # quantity and cost of one commodity in one account
       Transaction.hs
       TransactionEffects.hs  # what a transaction does; source of labels and activity
+      Worth.hs               # an amount of money of which parts may be unknown
   Application/
     AppM.hs                  # ReaderT Env (ExceptT AppError IO)
     AccountRegisterQuery.hs  # register query logic
@@ -144,6 +147,10 @@ investments:
   gainMappings:
     - assetAccount: "assets:debt:fd"
       gainAccounts: ["income:interest:fd"]
+    - assetAccount: "assets:equity"
+      gainAccounts: ["income:dividend:india", "income:dividend:us"]
+      realisedGainAccounts: ["income:capital-gains"]
+      feeAccounts: ["expenses:brokerage"]
   assetClasses:
     - kind: debt
       accountPrefixes: ["assets:debt"]
@@ -161,6 +168,36 @@ investments:
 | Fiscal-year start | `configPath` file's `display.fiscalYearStartMonth` | `4` |
 | Gain mappings | `configPath` file's `investments.gainMappings` | empty |
 | Asset classes | `configPath` file's `investments.assetClasses` | empty |
+
+### Gain mappings
+
+A mapping says which income and expense accounts belong to the investments at or below
+an `assetAccount`:
+
+- `gainAccounts` hold what the investments pay: interest and dividends.
+- `realisedGainAccounts` (optional) hold gains and losses that the journal books when
+  something is sold. An account that hledger types as `Gain` (`; type: G`) books gains
+  without being listed, but only a listed one says whose gain it is when a transaction
+  sells more than one holding.
+- `feeAccounts` (optional) hold brokerage and other costs. They lower the profit.
+
+Income belongs to the accounts below the mapped asset account that the transaction
+increases, in proportion to value. If it increases none, as with a dividend paid into
+the bank, the income belongs to the mapped asset account itself. Fees belong to the
+holdings below the mapped account that the transaction decreases, else to those it
+increases. Only if it moves no holding there do they belong to the money that decreases,
+else increases, and without any to the mapped account. So the brokerage of a purchase and
+the tax withheld from interest stay with their investment. "Increases" and "decreases" are what remains
+after moves are matched: when a deposit of 100,000 is rolled over into one of 107,000,
+100,000 moves and the new deposit earned 7,000.
+
+What belongs to an asset account itself but to none of its children appears in a "Not
+attributed" row, so that the rows add up to the account above them.
+
+An unmapped income account is not income of the portfolio: what it pays into an
+investment counts as money put in, and a warning names the account. The exception is a
+sale in which no other holding arrives: income beside it counts as a realised gain, and a
+warning says so. It does not make `@` a cost, as a mapped or `Gain` account does.
 
 ### Paths
 
@@ -215,8 +252,8 @@ hledger *is* the domain vocabulary.
   `opening_balance`, `borrowing`, `repayment`, `asset_acquisition`,
   `asset_disposal`, `asset_reallocation`, `unclassified`).
 - `Investment` — investment and asset-class mappings parsed from configuration.
-- `InvestmentPerformance` — cost basis, return percentage, gain attribution
-  (attributed income, realised gain, unrealised gain).
+- `InvestmentPerformance` — value, cost, income, gains, fees and rate of return of every
+  part of the portfolio (see "Investment model" below).
 - `NetWorth` — period-by-period net worth, assets, liabilities, KPI
   comparisons, trend points, and performance decomposition. Liabilities are
   positive when owed; an overpaid card is a negative liability and raises net
@@ -239,6 +276,47 @@ hledger *is* the domain vocabulary.
   its first month), period-window math.
 - `Xirr` — the XIRR solver over dated cash flows.
 - `Error` — domain error types.
+
+### Investment model
+
+`Internal.PortfolioHistory` reads the transactions once and records the positions and
+figures of every account on every day that changed them. A scope or a date is then only a
+lookup and a sum. For every scope and day:
+
+- `marketValue = purchaseCost + retainedIncome + gainLoss`
+- `totalProfit = gainLoss + realisedGain + attributedIncome - fees`
+- `marketValue = netContribution + totalProfit`
+
+`purchaseCost` is what was paid for what is still held, `retainedIncome` is income that
+stayed in the investment, `gainLoss` is the unrealised gain, and `netContribution` is
+money put in less money taken out. A figure that depends on an unknown cost or price is
+`null`, never 0. A closed holding keeps its income, realised gain, profit and return.
+Income or fees without anything held have no rate of return, nor does a scope
+whose first holding starts with money taken out, such as a short sale: that would be the
+rate of a loan.
+
+What an entry means:
+
+- Cost is averaged per account and commodity. The cost of a foreign holding is fixed at
+  the exchange rate of the purchase, so later currency moves are part of its gain.
+- A purchase costs what `@`, `{...}` or the money in the entry says. Without any, it costs
+  its market value on that day. An opening balance therefore needs a cost
+  (`10 AAPL @ 150 USD`) or a price directive on or before its date; otherwise its cost is
+  unknown.
+- In a sale `@` is the sale price. If the entry books a gain, `@` is the cost of the holding
+  whose mapping lists that gain account, as hledger requires for the entry to balance.
+- Units that leave one account of the portfolio and enter another take their cost and
+  retained income with them.
+- A split is written as new units at no cost, `10 AAPL @ 0 USD`, or as the old units out
+  and the new ones in on one account, without other postings. Either way the total cost
+  stays and nothing is realised. Cash paid out for fractions belongs in an entry of its
+  own; together with a reverse split it would read as a sale.
+- To write a holding off, post its units to an account listed in `feeAccounts`. Posted to any
+  other expense account they count as taken out at their market value, like a donation.
+- Selling more than is held leaves the cost unknown, with a warning, until the holding is
+  covered. Units bought beyond that start at their own cost.
+- A payment in a currency without a price on or before that day makes the figures that
+  depend on it unknown, with a warning that names the currency and the day.
 
 ### Reporting date
 
@@ -515,7 +593,9 @@ POST /api/v1/ledgers/{id}/investments/query -> InvestmentsResponse
 
 Supports account-prefix drill-down, monthly/fiscal-year granularity, and breadcrumb
 navigation within the account prefixes configured under
-`investments.assetClasses`.
+`investments.assetClasses`. The summary, every timeline point and every child carry the
+figures of the investment model above. The last child can have `account` and `assetClass`
+`null`: it holds what no child account owns.
 
 ### Events
 
@@ -557,13 +637,6 @@ The `requestId` is generated per request and included in the envelope. The
 - **Lazy exceptions can escape the error envelope.** `runAppM` forces only weak
   head normal form around `evaluate`, so an exception thrown later during JSON
   serialization can bypass the `InternalError` envelope.
-- **Performance-account roles are not configurable.** Every account in a YAML
-  `gainAccounts` list is treated as `OtherIncome`, so the domain's interest,
-  dividend, realised-gain, and fee roles cannot be selected from configuration.
-- **`gainLoss` versus `purchaseCost` identity is unresolved.** `gainLoss` uses
-  the unadjusted reported cost while `purchaseCost` subtracts retained
-  performance, so `gainLoss` is not generally `marketValue - purchaseCost`. The
-  intended semantic should be named explicitly or reconciled.
 
 ## Testing
 
