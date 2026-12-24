@@ -25,13 +25,16 @@ module Hedger.Domain.ActivityEvent (
 
 import Data.Decimal (Decimal)
 import Data.List qualified as List
-import Data.Maybe (mapMaybe)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
 
 import Hledger.Data.Amount qualified as HledgerAmount
+import Hledger.Data.Currency qualified as HledgerCurrency
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Domain.Account qualified as Account
@@ -143,6 +146,32 @@ isCash posting =
             (`elem` ["bank", "cash", "checking", "current", "deposit", "savings", "wallet"])
             (fmap Text.toLower (Text.splitOn ":" posting.paccount))
 
+isCurrency :: Text -> Bool
+isCurrency commodity =
+    isJust (HledgerCurrency.currencyCodeToSymbol commodity)
+        || isJust (HledgerCurrency.currencySymbolToCode commodity)
+
+quantitiesByCommodity :: [Hledger.Posting] -> Map Text Decimal
+quantitiesByCommodity postings =
+    Map.fromListWith
+        (+)
+        [ (amount.acommodity, amount.aquantity)
+        | posting <- postings
+        , amount <- HledgerAmount.amountsRaw posting.pamount
+        ]
+
+{- | Whether every unit leaving these assets is itself expensed, as in a donation
+or write-off. Currency amounts are excluded because depreciation has the same
+shape, yet the asset is still owned.
+-}
+isGivenAway :: [Hledger.Posting] -> [Hledger.Posting] -> Bool
+isGivenAway outgoing expenses =
+    not (null outgoing) && all expensedInKind (Map.toList (quantitiesByCommodity outgoing))
+  where
+    expensed = quantitiesByCommodity expenses
+    expensedInKind (commodity, quantity) =
+        not (isCurrency commodity) && Map.lookup commodity expensed == Just (negate quantity)
+
 rawEvents :: Hledger.Transaction -> ([RawEvent], Set ActivityIssue)
 rawEvents transaction
     | Transaction.isOpening transaction = ([], Set.empty)
@@ -156,7 +185,7 @@ rawEvents transaction
     debtOut = matching "liabilities" Debit
     incomeIn = matching "income" Credit
     expenseOut = matching "expenses" Credit
-    cashOut = filter isCash assetOut
+    (cashOut, nonCashOut) = List.partition isCash assetOut
     flows =
         [RawIncome False p | p <- incomeIn]
             <> [RawIncome True p | p <- matching "income" Debit]
@@ -164,6 +193,9 @@ rawEvents transaction
             <> [RawExpense True p | p <- expenseOut]
     (assetEvents, assetIssues) =
         case (assetIn, assetOut) of
+            ([], _)
+                | isGivenAway nonCashOut (filter (isGroup "expenses") postings) ->
+                    (fmap RawDisposed nonCashOut, Set.empty)
             ([incoming], [outgoing])
                 | incoming.paccount == outgoing.paccount ->
                     ([], Set.singleton AmbiguousAssetMovement)

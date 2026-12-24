@@ -113,6 +113,10 @@ activitySpec =
             , testCase "opening balances are excluded" openingExcluded
             , testCase "unpriced transfers do not emit a partial event" unpricedTransfer
             , testCase "ambiguous transfers are reported without guessing" ambiguousTransfer
+            , testCase "donating an asset is a disposal and an expense" donationWithFees
+            , testCase "a donation without fees is a disposal" donationWithoutFees
+            , testCase "currency depreciation is not a disposal" depreciationIsNotDisposal
+            , testCase "a partly expensed outflow is not guessed" partlyExpensedOutflow
             ]
         , testGroup
             "activity conservation"
@@ -390,6 +394,74 @@ ambiguousTransfer = do
                 AssetBuckets buckets -> assertEqual "no guessed transfer" 0 (length buckets)
                 _ -> assertEqual "asset result" True False
             assertEqual "structured issue" (Set.singleton AmbiguousAssetMovement) figures.issues
+
+donationWithFees :: Assertion
+donationWithFees =
+    withDonation "Donation with fees" $ \snapshot donation -> do
+        assertEqual "both effects" ["expense", "asset_disposal"] (activityLabelsFor donation)
+        assertEqual
+            "main classification"
+            Transaction.TransactionExpense
+            (Transaction.classificationFor donation)
+        assertEqual
+            "land disposed at the donation-date price"
+            ([("assets:property:realestate:land", 770000)], Set.empty, Set.empty)
+            (disposalsOf snapshot donation)
+        assertEqual "land and fees expensed" 770647 (expensedIn snapshot donation)
+
+donationWithoutFees :: Assertion
+donationWithoutFees =
+    withDonation "Donation without fees" $ \snapshot donation ->
+        assertEqual
+            "land disposed"
+            ([("assets:property:realestate:land", 770000)], Set.empty, Set.empty)
+            (disposalsOf snapshot donation)
+
+depreciationIsNotDisposal :: Assertion
+depreciationIsNotDisposal =
+    withDonation "Depreciation" $ \snapshot depreciation ->
+        assertEqual
+            "no disposal"
+            ([], Set.empty, Set.singleton UnsupportedAssetMovement)
+            (disposalsOf snapshot depreciation)
+
+partlyExpensedOutflow :: Assertion
+partlyExpensedOutflow =
+    withDonation "Partly expensed" $ \snapshot transaction ->
+        assertEqual
+            "no disposal"
+            ([], Set.empty, Set.singleton UnsupportedAssetMovement)
+            (disposalsOf snapshot transaction)
+
+withDonation :: Text -> (Snapshot -> Hledger.Transaction -> Assertion) -> Assertion
+withDonation description check = do
+    result <- loadSnapshot "test/fixtures/activity-asset-donation.journal"
+    case result of
+        Left loadError -> assertFailure (show loadError)
+        Right snapshot ->
+            maybe
+                (assertFailure "fixture transaction missing")
+                (check snapshot)
+                (List.find ((== description) . (.tdescription)) snapshot.transactions)
+
+disposalsOf ::
+    Snapshot -> Hledger.Transaction -> ([(Text, Decimal)], Set.Set Text, Set.Set ActivityIssue)
+disposalsOf snapshot transaction = (disposals, missing, issues)
+  where
+    (events, missing, issues) = classifyTransactionFor AssetGroup snapshot "INR" transaction
+    disposals =
+        [ (assetAccountName account, ActivityEvent.positiveAmountValue amount)
+        | AssetEvent (Disposed account amount) <- events
+        ]
+
+expensedIn :: Snapshot -> Hledger.Transaction -> Decimal
+expensedIn snapshot transaction =
+    sum
+        [ ActivityEvent.positiveAmountValue amount
+        | ExpenseEvent _ (ActivityEvent.Posted amount) <- events
+        ]
+  where
+    (events, _, _) = classifyTransactionFor ExpenseGroup snapshot "INR" transaction
 
 activityDay :: Day
 activityDay = fromGregorian 2024 5 24

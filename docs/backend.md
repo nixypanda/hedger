@@ -231,6 +231,13 @@ can contribute to several views; each view has its own typed payload.
 | Income | `Posted` / `Reversed` | Income recognised / corrected. |
 | Expense | `Posted` / `Reversed` | Expense recognised / corrected (for example a refund). |
 
+A disposal does not require proceeds: when units of a non-currency commodity
+leave an asset account and the same quantity is posted to expenses (a donation,
+gift, or write-off), the transaction is both a `Disposed` movement and an
+expense. Currency-denominated reductions such as depreciation are not disposals,
+because the asset is still owned. Currencies are recognised using hledger's
+currency table.
+
 Opening balances, equity-only movements, valuation changes without postings, and
 unrecognised or ambiguous transactions are outside Activity; they remain visible
 through balance, performance, or transaction views. Unknown movements are not

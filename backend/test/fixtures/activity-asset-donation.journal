@@ -1,0 +1,22 @@
+P 2025-01-01 VillageFieldAsAcre 700000 INR
+P 2026-01-01 VillageFieldAsAcre 770000 INR
+
+2026-12-14 Donation with fees
+    expenses:socialservice                      1 VillageFieldAsAcre
+    assets:property:realestate:land            -1 VillageFieldAsAcre
+    expenses:socialservice:documents          550 INR
+    expenses:socialservice:documents           97 INR
+    assets:cash:bank:axis
+
+2026-12-15 Donation without fees
+    expenses:socialservice                      1 VillageFieldAsAcre
+    assets:property:realestate:land            -1 VillageFieldAsAcre
+
+2026-12-16 Depreciation
+    expenses:depreciation                   50000 INR
+    assets:property:car                    -50000 INR
+
+2026-12-17 Partly expensed
+    expenses:socialservice                      1 VillageFieldAsAcre
+    equity:adjustment                           1 VillageFieldAsAcre
+    assets:property:realestate:land            -2 VillageFieldAsAcre
