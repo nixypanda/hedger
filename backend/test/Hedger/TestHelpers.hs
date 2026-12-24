@@ -2,6 +2,7 @@ module Hedger.TestHelpers (
     configuration,
     loadedStore,
     withTemporaryJournal,
+    withTemporaryDirectory,
     getJson,
     postJson,
     sumQuantities,
@@ -92,6 +93,20 @@ withTemporaryJournal action = do
             ByteString.writeFile path contents
             action (Text.pack path)
         )
+
+{- | Uniquely named, so that suites running at the same time cannot delete each
+other's files.
+-}
+withTemporaryDirectory :: String -> (FilePath -> IO a) -> IO a
+withTemporaryDirectory label = bracket acquire Directory.removeDirectoryRecursive
+  where
+    acquire = do
+        base <- Directory.getTemporaryDirectory
+        (directory, handle) <- openTempFile base label
+        hClose handle
+        Directory.removeFile directory
+        Directory.createDirectory directory
+        pure directory
 
 getJson :: ByteString.ByteString -> Wai.Application -> IO (Maybe Value, SResponse)
 getJson path app = do

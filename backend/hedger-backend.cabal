@@ -68,6 +68,7 @@ library
     Hedger.Domain.Transaction
     Hedger.Domain.Valuation
     Hedger.Domain.Xirr
+    Hedger.Infrastructure.JournalIncludes
     Hedger.Infrastructure.JournalWatcher
     Hedger.Infrastructure.SnapshotStore
     Hedger.Interface.HTTP.API
@@ -89,6 +90,7 @@ library
 
   hs-source-dirs: src
   build-depends:
+    Glob >=0.10 && <0.11,
     aeson >=2.2 && <2.3,
     async >=2.2 && <2.3,
     base >=4.18 && <5,

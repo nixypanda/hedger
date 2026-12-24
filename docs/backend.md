@@ -61,6 +61,7 @@ backend/src/Hedger/
         System.hs
         Transactions.hs
   Infrastructure/
+    JournalIncludes.hs       # include targets, readable without a full parse
     JournalWatcher.hs        # fsnotify-based automatic reload
     SnapshotStore.hs         # journal loading, STM snapshot publication
   Runtime/
@@ -287,11 +288,22 @@ is event-driven while the journal directories exist.
 
 - `fsnotify` watches directories, not files, so each distinct parent directory is
   watched and events are filtered down to the exact journal-file set.
+- On macOS a ledger uses at most 32 watches, because the event streams of the whole
+  process are limited. Beyond that, directories are covered by watching a common
+  parent recursively, but never the file-system root. A recursive glob is one
+  recursive watch on its base directory, plus one per symbolic link that the glob
+  can pass through.
+- If a directory cannot be watched, the watcher reloads and tries again after 10
+  seconds.
 - While a journal's parent directory is missing, the watcher retries until it
   appears, then returns to event-driven reloading.
 - A save that emits several events is coalesced by a 100 ms debounce.
 - After every reload the watch set is re-derived from the fresh snapshot, so new
   includes start being watched and removed ones stop.
+- A failed load has no snapshot to read the includes from. `JournalIncludes` then
+  scans the `include` lines of the files that can be read, so that repairing or
+  creating a missing include, its directory, or a file matching a glob triggers a
+  reload.
 - `guardReloaderStep` logs synchronous exceptions and keeps the reloader loop
   alive while letting asynchronous exceptions (such as `ThreadKilled`) through.
 

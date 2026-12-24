@@ -6,7 +6,7 @@ journal plus any files it @include@s — and asks the 'SnapshotStore' to reload
 when one of them changes. While a journal directory is absent, it checks for
 that directory so the ledger can recover when it is provisioned.
 
-Three cases need care and are handled here:
+Four cases need care and are handled here:
 
   * Editors often save atomically (write a temporary file, then rename over the
     original). The membership check is on the final path, and any event that
@@ -17,11 +17,21 @@ Three cases need care and are handled here:
     reconciled, so newly included files start being watched and removed ones
     stop.
 
+  * A load can fail because of an included file that no snapshot lists. While
+    the last load has failed, the watch set also covers every file and include
+    pattern the journal refers to, existing or not.
+
   * A single save can emit several events. A short debounce coalesces a burst
     into one reload.
 
 @fsnotify@ watches directories, not individual files, so we watch each distinct
-parent directory and filter events down to the exact set of journal files.
+parent directory and filter events down to the set of journal files (or, while a load
+is failing, files that match an include pattern). On macOS the number of watches is
+bounded: it limits the event streams of a whole process, so one ledger spread over
+many directories would otherwise silence all of them.
+
+A directory that could not be watched is tried again after a while, together with the
+reload that its missed events may have asked for.
 -}
 module Hedger.Infrastructure.JournalWatcher (
     WatchState (..),
@@ -29,6 +39,8 @@ module Hedger.Infrastructure.JournalWatcher (
     watchTargets,
     withJournalWatcher,
     withJournalWatcherNamed,
+    WatchScope (..),
+    watchPlan,
 ) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
@@ -43,27 +55,52 @@ import Control.Exception (
     throwIO,
     try,
  )
-import Control.Monad (forever, void, when)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.List (nub)
+import Control.Monad (void, when)
+import Data.Foldable (for_)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isNothing)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.IO qualified as Text
+import Data.Traversable (for)
 import System.Directory qualified as Directory
-import System.FSNotify (Event, WatchManager, eventPath, watchDir, withManager)
-import System.FilePath (takeDirectory)
+import System.FSNotify (
+    Event,
+    EventIsDirectory (..),
+    WatchManager,
+    eventIsDirectory,
+    eventPath,
+    watchDir,
+    watchTree,
+    withManager,
+ )
+import System.FilePath (
+    dropTrailingPathSeparator,
+    joinPath,
+    splitDirectories,
+    takeDirectory,
+ )
+import System.Info qualified
 
 import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Infrastructure.JournalIncludes (
+    IncludeGlob (..),
+    JournalSources (..),
+    journalSources,
+    matchesGlob,
+    spansDirectories,
+ )
 import Hedger.Infrastructure.SnapshotStore (
     SnapshotLoadError (..),
     SnapshotStore,
     currentGeneration,
     readCurrentSnapshot,
+    readLastReloadError,
     reloadSnapshot,
     snapshotJournalPath,
  )
@@ -71,9 +108,27 @@ import Hedger.Infrastructure.SnapshotStore (
 import Hledger.Data.Types qualified as Hledger
 
 data WatchState = WatchState
-    { watchedDirs :: IORef (Map FilePath (IO ()))
-    , watchTargets :: IORef (Set FilePath)
+    { watchedDirs :: IORef (Map (FilePath, WatchScope) (IO ()))
+    , watchTargets :: IORef JournalSources
     }
+
+data WatchScope = DirectoryOnly | WholeTree
+    deriving stock (Eq, Ord, Show)
+
+{- | FSEvents opens a stream per watch. Elsewhere one watch costs little, while a
+whole tree costs as much as every directory in it.
+-}
+maximumWatches :: Int
+maximumWatches
+    | System.Info.os == "darwin" = 32
+    | otherwise = maxBound
+
+retryMicroseconds :: Int
+retryMicroseconds = 10_000_000
+
+-- | Whether every directory that should be watched is.
+data WatchCoverage = Watching | Incomplete
+    deriving stock (Eq, Show)
 
 {- | How long to wait after the first event of a burst before reloading, so a
 single save that emits several events triggers just one reload.
@@ -89,27 +144,44 @@ withJournalWatcherNamed :: Text -> SnapshotStore -> IO a -> IO a
 withJournalWatcherNamed label store action =
     withManager $ \manager -> do
         watchedDirs' <- newIORef Map.empty
-        watchTargets' <- newIORef Set.empty
+        watchTargets' <- newIORef mempty
         let ws = WatchState watchedDirs' watchTargets'
         wakeReloader <- newTVarIO False
         let requestReload = atomically (writeTVar wakeReloader True)
-        reconcileWatches manager store ws requestReload
-        reloader <- forkIO (runReloader label store manager ws requestReload wakeReloader)
+        coverage <- guarded (reconcileWatches manager store ws requestReload)
+        reloader <- forkIO (runReloader label store manager ws requestReload wakeReloader coverage)
         action `finally` killThread reloader
 
-{- | Runs 'reloadCycle' forever, guarding each iteration with 'guardReloaderStep'
-so a synchronous exception (e.g. a watched path vanishing mid-reconcile during
-an atomic-rename storm) is logged and the loop keeps going instead of the
-reloader thread dying silently.
+{- | Runs 'reloadCycle' forever, guarding each iteration so a synchronous
+exception (e.g. a watched path vanishing mid-reconcile during an atomic-rename
+storm) is logged and the loop keeps going instead of the reloader thread dying
+silently.
 -}
-runReloader :: Text -> SnapshotStore -> WatchManager -> WatchState -> IO () -> TVar Bool -> IO ()
-runReloader label store manager ws requestReload wakeReloader = forever (guardReloaderStep step)
+runReloader ::
+    Text ->
+    SnapshotStore ->
+    WatchManager ->
+    WatchState ->
+    IO () ->
+    TVar Bool ->
+    WatchCoverage ->
+    IO ()
+runReloader label store manager ws requestReload wakeReloader = go
   where
-    step = reloadCycle label store manager ws requestReload wakeReloader
+    go coverage =
+        guarded (reloadCycle label store manager ws requestReload wakeReloader coverage) >>= go
 
-reloadCycle :: Text -> SnapshotStore -> WatchManager -> WatchState -> IO () -> TVar Bool -> IO ()
-reloadCycle label store manager ws requestReload wakeReloader = do
-    waitForReload store wakeReloader
+reloadCycle ::
+    Text ->
+    SnapshotStore ->
+    WatchManager ->
+    WatchState ->
+    IO () ->
+    TVar Bool ->
+    WatchCoverage ->
+    IO WatchCoverage
+reloadCycle label store manager ws requestReload wakeReloader coverage = do
+    waitForReload store wakeReloader coverage
     threadDelay debounceMicroseconds
     -- Clear the flag so events coalesced during the debounce window are
     -- covered by the reload below; any that arrive afterwards set it again
@@ -122,10 +194,14 @@ reloadCycle label store manager ws requestReload wakeReloader = do
         Text.putStrLn ("Ledger " <> label <> ": " <> reloadMessage result)
     reconcileWatches manager store ws requestReload
 
-waitForReload :: SnapshotStore -> TVar Bool -> IO ()
-waitForReload store wakeReloader = do
+waitForReload :: SnapshotStore -> TVar Bool -> WatchCoverage -> IO ()
+waitForReload store wakeReloader coverage = do
     let parent = takeDirectory (Text.unpack (snapshotJournalPath store))
-        awaitEvent = atomically (readTVar wakeReloader >>= check)
+        awaitWake = atomically (readTVar wakeReloader >>= check)
+        awaitEvent =
+            case coverage of
+                Watching -> awaitWake
+                Incomplete -> void (race awaitWake (threadDelay retryMicroseconds))
     parentExists <- Directory.doesDirectoryExist parent
     if parentExists
         then awaitEvent
@@ -145,17 +221,22 @@ delivers via @killThread@ to stop the watcher — are rethrown untouched so the
 reloader thread stays killable.
 -}
 guardReloaderStep :: IO () -> IO ()
-guardReloaderStep action = do
+guardReloaderStep action = void (guarded (Watching <$ action))
+
+-- | A step that failed may have left directories unwatched.
+guarded :: IO WatchCoverage -> IO WatchCoverage
+guarded action = do
     outcome <- try action
     case outcome of
-        Right () -> pure ()
+        Right coverage -> pure coverage
         Left exception
             | isAsynchronous exception -> throwIO exception
             | otherwise ->
-                Text.putStrLn
-                    ( "Journal watcher reconcile failed; retrying: "
-                        <> Text.pack (displayException exception)
-                    )
+                Incomplete
+                    <$ Text.putStrLn
+                        ( "Journal watcher reconcile failed; retrying: "
+                            <> Text.pack (displayException exception)
+                        )
 
 isAsynchronous :: SomeException -> Bool
 isAsynchronous exception =
@@ -173,30 +254,76 @@ reloadMessage result =
         Left (JournalReadFailed problem) ->
             "Journal reload after a file change failed; keeping the previous snapshot: " <> problem
 
-reconcileWatches :: WatchManager -> SnapshotStore -> WatchState -> IO () -> IO ()
+reconcileWatches :: WatchManager -> SnapshotStore -> WatchState -> IO () -> IO WatchCoverage
 reconcileWatches manager store ws requestReload = do
-    files <- watchTargets store
-    plans <- traverse watchDirectoryFor files
+    sources <- watchedSources store
+    plans <- traverse watchDirectoryFor (Set.toList sources.files)
     let missingDirs = concatMap snd plans
         missingParents = [parent | (parent, missing) <- plans, not (null missing)]
-        desiredDirs = Set.fromList (fst <$> plans)
-    writeIORef ws.watchTargets (Set.fromList (files ++ missingDirs ++ missingParents))
+        (trees, flat) = Set.partition spansDirectories sources.globs
+        desired =
+            watchPlan
+                maximumWatches
+                (Set.fromList (fst <$> plans) <> Set.map (.base) flat)
+                (Set.map (.base) trees)
+    writeIORef
+        ws.watchTargets
+        sources{files = sources.files <> Set.fromList (missingDirs <> missingParents)}
     existing <- readIORef ws.watchedDirs
-    let toStop = Map.withoutKeys existing desiredDirs
-        keptDirs = Map.restrictKeys existing desiredDirs
-        toStart = Set.difference desiredDirs (Map.keysSet existing)
-    sequence_ (Map.elems toStop)
-    started <-
-        traverse
-            (\dir -> (,) dir <$> watchDir manager dir (const True) (handleEvent ws requestReload))
-            (Set.toList toStart)
-    writeIORef ws.watchedDirs (Map.union keptDirs (Map.fromList started))
-    -- A journal can appear between the failed reload and watch installation.
-    -- Recheck once after changing directories, so that creation cannot be lost.
+    let toStop = Map.withoutKeys existing desired
+        toStart = Set.difference desired (Map.keysSet existing)
+        start scope =
+            case scope of
+                DirectoryOnly -> watchDir
+                WholeTree -> watchTree
+    for_ (Map.toList toStop) $ \(target, stop) -> do
+        modifyIORef' ws.watchedDirs (Map.delete target)
+        stop
+    -- One directory that cannot be watched must not keep the others unwatched.
+    started <- for (Set.toList toStart) $ \target@(dir, scope) -> guarded $ do
+        stop <- start scope manager dir (const True) (handleEvent ws requestReload)
+        Watching <$ modifyIORef' ws.watchedDirs (Map.insert target stop)
+    -- The missing or broken file can be repaired between the failed reload and
+    -- watch installation. Recheck once after changing directories, so that the
+    -- repair cannot be lost. An unchanged failure needs the same directories,
+    -- so the recheck does not repeat.
     when (not (Set.null toStart)) $ do
-        snapshot <- readCurrentSnapshot store
+        failing <- isJust <$> readLastReloadError store
         rootExists <- Directory.doesFileExist (Text.unpack (snapshotJournalPath store))
-        when (isNothing snapshot && rootExists) requestReload
+        when (failing && rootExists) requestReload
+    pure (if Incomplete `elem` started then Incomplete else Watching)
+
+{- | At most @limit@ watches covering these directories and trees. When there are
+too many, all of them are widened to the deepest common level that fits, though never
+to the whole file system.
+-}
+watchPlan :: Int -> Set FilePath -> Set FilePath -> Set (FilePath, WatchScope)
+watchPlan limit directories trees =
+    fromMaybe widest (List.find ((<= limit) . Set.size) (exact : widened))
+  where
+    exact = withoutCovered (tagged DirectoryOnly directories <> tagged WholeTree trees)
+    tagged scope = Set.map (,scope)
+    depth = length . splitDirectories
+    deepest = maximum (0 : fmap (depth . fst) (Set.toList exact))
+    widened =
+        [ withoutCovered (Set.map (widenTo level) exact)
+        | level <- [deepest - 1, deepest - 2 .. 2]
+        ]
+    widest = List.foldl' (const id) exact widened
+    widenTo level (path, scope)
+        | depth path > level = (joinPath (take level (splitDirectories path)), WholeTree)
+        | otherwise = (path, scope)
+
+withoutCovered :: Set (FilePath, WatchScope) -> Set (FilePath, WatchScope)
+withoutCovered targets = Set.filter (not . covered) targets
+  where
+    treeRoots = Set.map fst (Set.filter ((== WholeTree) . snd) targets)
+    covered (path, scope) =
+        any (`Set.member` treeRoots) (ancestors path)
+            || (scope == DirectoryOnly && path `Set.member` treeRoots)
+    ancestors path =
+        let parent = takeDirectory path
+         in if parent == path then [] else parent : ancestors parent
 
 -- A missing journal may sit below a directory that has not been created yet.
 -- Watch the nearest existing ancestor and wake when each missing directory
@@ -213,17 +340,39 @@ watchDirectoryFor file = go (takeDirectory file) []
 handleEvent :: WatchState -> IO () -> Event -> IO ()
 handleEvent ws requestReload event = do
     watched <- readIORef ws.watchTargets
-    when (eventPath event `Set.member` watched) requestReload
+    -- On macOS the path of a directory event ends in a separator.
+    let path = dropTrailingPathSeparator (eventPath event)
+        -- A directory can arrive with its files already inside, and then only
+        -- the directory itself is reported.
+        flaggedDirectory = eventIsDirectory event == IsDirectory
+        belowGlob = any ((path `isBelow`) . (.base)) watched.globs
+    -- A symbolic link to a directory is reported as a file.
+    isDirectory <-
+        if flaggedDirectory || not belowGlob
+            then pure flaggedDirectory
+            else Directory.doesDirectoryExist path
+    let concerns glob = (isDirectory && path `isBelow` glob.base) || matchesGlob glob path
+    when (path `Set.member` watched.files || any concerns watched.globs) requestReload
+  where
+    isBelow inner outer = splitDirectories outer `List.isPrefixOf` splitDirectories inner
 
--- The root path is always included so a journal that currently fails to parse
--- is still watched and picked up once it parses again.
 watchTargets :: SnapshotStore -> IO [FilePath]
-watchTargets store = do
+watchTargets store = Set.toList . (.files) <$> watchedSources store
+
+{- | The root path is always included so a journal that currently fails to parse
+is still watched and picked up once it parses again. A failed load may be
+repaired in an include the last usable snapshot never saw, so the journal is
+then also searched for the files it refers to.
+-}
+watchedSources :: SnapshotStore -> IO JournalSources
+watchedSources store = do
     snapshot <- readCurrentSnapshot store
-    let included = maybe [] (fmap fst . (.jfiles) . (.journal)) snapshot
-    root <- canonicalize (Text.unpack (snapshotJournalPath store))
-    absoluteIncluded <- traverse canonicalize included
-    pure (nub (root : absoluteIncluded))
+    failing <- isJust <$> readLastReloadError store
+    let root = Text.unpack (snapshotJournalPath store)
+        included = maybe [] (fmap fst . (.jfiles) . (.journal)) snapshot
+    loaded <- traverse canonicalize (root : included)
+    referenced <- if failing then journalSources root else pure mempty
+    pure (referenced <> mempty{files = Set.fromList loaded})
 
 {- | Resolve to a canonical path so event paths (which the OS reports resolved)
 compare equal to our target set even when the journal lives under a symlink.

@@ -4,8 +4,7 @@ module Hedger.Infrastructure.SnapshotStoreSpec (
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (bracket)
-import Control.Monad (forM_, replicateM_, when)
+import Control.Monad (forM_, replicateM_)
 import Data.Either (isLeft, isRight)
 import Data.Maybe (isJust)
 import Data.Text qualified as Text
@@ -27,7 +26,7 @@ import Hedger.Infrastructure.SnapshotStore (
     readSnapshotStore,
     reloadSnapshot,
  )
-import Hedger.TestHelpers (loadedStore, withTemporaryJournal)
+import Hedger.TestHelpers (loadedStore, withTemporaryDirectory, withTemporaryJournal)
 import Hledger.Data.Account qualified as HledgerAccount
 import Hledger.Data.Types qualified as Hledger
 
@@ -173,20 +172,12 @@ concurrentReloadsKeepRevisionInSyncWithSnapshot =
 -- concurrent reloads of them are guaranteed to observe different revisions.
 withRaceJournals :: String -> (Text.Text -> Text.Text -> IO a) -> IO a
 withRaceJournals label action =
-    bracket acquire Directory.removeDirectoryRecursive $ \dir -> do
+    withTemporaryDirectory ("hedger-snapshot-store-spec-" <> label) $ \dir -> do
         let pathA = dir </> "race-a.journal"
             pathB = dir </> "race-b.journal"
         writeFile pathA raceJournalA
         writeFile pathB raceJournalB
         action (Text.pack pathA) (Text.pack pathB)
-  where
-    acquire = do
-        base <- Directory.getTemporaryDirectory
-        let dir = base </> ("hedger-snapshot-store-spec-" <> label)
-        exists <- Directory.doesDirectoryExist dir
-        when exists (Directory.removeDirectoryRecursive dir)
-        Directory.createDirectoryIfMissing True dir
-        pure dir
 
 raceJournalA :: String
 raceJournalA =

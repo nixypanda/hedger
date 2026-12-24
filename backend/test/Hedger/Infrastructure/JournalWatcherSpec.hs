@@ -3,8 +3,7 @@ module Hedger.Infrastructure.JournalWatcherSpec (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (AsyncException (ThreadKilled), SomeException, bracket, throwIO, try)
-import Control.Monad (when)
+import Control.Exception (AsyncException (ThreadKilled), SomeException, throwIO, try)
 import Data.Either (isRight)
 import Data.Text (Text)
 import Data.Text qualified as Text
@@ -21,6 +20,7 @@ import Hedger.Infrastructure.SnapshotStore (
     readCurrentSnapshot,
     reloadSnapshot,
  )
+import Hedger.TestHelpers (withTemporaryDirectory)
 
 journalWatcherSpec :: TestTree
 journalWatcherSpec =
@@ -156,15 +156,7 @@ waitForRevisionChange store before = go (200 :: Int)
             else threadDelay 50_000 >> go (remaining - 1)
 
 withJournalDir :: String -> (FilePath -> IO a) -> IO a
-withJournalDir label action = bracket acquire Directory.removeDirectoryRecursive action
-  where
-    acquire = do
-        base <- Directory.getTemporaryDirectory
-        let dir = base </> ("hedger-journal-watcher-spec-" <> label)
-        exists <- Directory.doesDirectoryExist dir
-        when exists (Directory.removeDirectoryRecursive dir)
-        Directory.createDirectoryIfMissing True dir
-        pure dir
+withJournalDir label = withTemporaryDirectory ("hedger-journal-watcher-spec-" <> label)
 
 openingBalance :: String
 openingBalance =
