@@ -73,6 +73,8 @@ import Hedger.Domain.Period (
 import Hedger.Domain.Snapshot (Snapshot, hasOwnPostingDates, postedOn, throughDay)
 import Hedger.Domain.Valuation (conversionMissing, conversionValue)
 
+-- * Requests and figures
+
 data ActivityKind
     = IncomeActivity
     | ExpenseActivity
@@ -170,6 +172,8 @@ data ActivityBuckets
     | IncomeBuckets [IncomeBucketFigures]
     | ExpenseBuckets [ExpenseBucketFigures]
 
+-- * Calculation
+
 computeActivity ::
     Snapshot ->
     [Hledger.Transaction] ->
@@ -226,6 +230,8 @@ computeActivity snapshot filtered asOfDay commodity activityKind activityRange d
             , Just event <- [conversionValue datedEvent.valued]
             ]
     projections = fmap (toBucketFigures depth activityRange) (Map.toAscList bucketed)
+
+-- * Buckets
 
 typedBuckets :: ActivityKind -> [BucketProjection] -> ActivityBuckets
 typedBuckets kind projections =
@@ -331,6 +337,8 @@ toBucketFigures depth activityRange (key, contributions) =
         ]
     categoriesFor direction contribution =
         Map.findWithDefault [] direction contribution.directionCategories
+
+-- * Contributions of events
 
 data ActivityContribution = ActivityContribution
     { total :: Decimal
@@ -471,6 +479,8 @@ emptyPart total =
         , partCategories = []
         , partDirectionCategories = Map.empty
         }
+
+-- * Periods
 
 activityBucketKey :: ActivityRange -> Day -> Text
 activityBucketKey MonthActivity = dayKey

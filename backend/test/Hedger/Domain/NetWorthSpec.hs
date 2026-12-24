@@ -261,7 +261,6 @@ legsDatedApartAreNoGain =
                 snd (investmentAndGain april (extended [(january, cost)] entries transactions))
         gainWith [legs] === gainWith []
 
--- | Net investment and gain at the end of the timeline for an as-of day.
 investmentAndGain :: Day -> Snapshot -> (Decimal, Decimal)
 investmentAndGain day snapshot =
     maybe (0, 0) (\point -> (point.netInvestment, point.gainLoss)) (lastMaybe figures.performance)

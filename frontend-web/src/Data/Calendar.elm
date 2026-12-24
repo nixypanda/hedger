@@ -76,8 +76,6 @@ monthCells period =
             []
 
 
-{-| The actual week rows for a month, without a blank trailing week.
--}
 monthWeeks : String -> List (List (Maybe Int))
 monthWeeks period =
     monthCells period |> ListExtra.chunksOf 7

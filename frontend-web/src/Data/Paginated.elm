@@ -32,9 +32,6 @@ read against `currentPage`, so it never needs threading through transitions.
 -}
 
 
-{-| Opaque pagination value parameterised by the applied `criteria` and the
-accumulated window `page`.
--}
 type Paginated error criteria page
     = Paginated (Internals error criteria page)
 
@@ -74,15 +71,10 @@ type Kind
     | NextPage
 
 
-{-| Page-specific policy injected into `receive`/`beginLoadMore`.
-
-  - `nextCursor` reads the continuation cursor out of an accumulated page.
-  - `append` merges the existing window with a freshly loaded next page (this is
-    where a bounded-window page drops its oldest rows).
-  - `shouldReset` decides whether a loaded next page is discontinuous with the
-    window (e.g. the backend revision changed), in which case it replaces the
-    window instead of appending.
-
+{-| `append` is where a bounded-window page drops its oldest rows. `shouldReset`
+decides whether a loaded next page is discontinuous with the window (e.g. the
+backend revision changed), in which case it replaces the window instead of
+appending.
 -}
 type alias Config page =
     { nextCursor : page -> Maybe String
@@ -91,8 +83,6 @@ type alias Config page =
     }
 
 
-{-| Coarse lifecycle projection for view code and status assertions.
--}
 type Status
     = NotAsked
     | LoadingFirst
@@ -407,8 +397,6 @@ error (Paginated internals) =
             Nothing
 
 
-{-| The error from the most recent failed load-more, retained for retry.
--}
 loadMoreError : Paginated error criteria page -> Maybe error
 loadMoreError (Paginated internals) =
     case internals.state of
@@ -419,9 +407,6 @@ loadMoreError (Paginated internals) =
             Nothing
 
 
-{-| Whether a load-more can be started right now (a retryable window with a
-cursor, and nothing already in flight).
--}
 canLoadMore : Config page -> Paginated error criteria page -> Bool
 canLoadMore config (Paginated internals) =
     loadMoreTarget config internals.state /= Nothing

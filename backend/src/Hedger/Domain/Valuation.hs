@@ -33,12 +33,9 @@ import Hedger.Domain.Account (negligibleQuantity)
 import Hedger.Domain.Account qualified as Account
 import Hedger.Domain.Snapshot (Snapshot (..))
 
-{- | The outcome of projecting an amount into the display commodity.
-
-'Converted' and 'PartlyConverted' carry a value; 'Unconverted' and
-'NotApplicable' carry none. Only the constructors that recorded unconvertible
-commodities carry a non-empty missing set, so "carries a value together with an
-empty missing set" is a complete conversion by construction.
+{- | Only the constructors that recorded unconvertible commodities carry a non-empty
+missing set, so "carries a value together with an empty missing set" is a complete
+conversion by construction.
 -}
 data Conversion value
     = Converted value
@@ -54,9 +51,6 @@ instance Functor Conversion where
         Unconverted missing -> Unconverted missing
         NotApplicable -> NotApplicable
 
-{- | The projected value, when there is one. Present for 'Converted' and
-'PartlyConverted', absent otherwise.
--}
 conversionValue :: Conversion value -> Maybe value
 conversionValue = \case
     Converted value -> Just value
@@ -64,7 +58,6 @@ conversionValue = \case
     Unconverted _ -> Nothing
     NotApplicable -> Nothing
 
--- | The commodities that could not be converted.
 conversionMissing :: Conversion value -> Set Text
 conversionMissing = \case
     Converted _ -> Set.empty
@@ -72,7 +65,6 @@ conversionMissing = \case
     Unconverted missing -> Set.fromList (NonEmpty.toList missing)
     NotApplicable -> Set.empty
 
--- | Value a mixed amount into the display commodity as at a given date.
 valueMixedAt :: Snapshot -> Text -> Day -> Hledger.MixedAmount -> Hledger.MixedAmount
 valueMixedAt snapshot commodity day =
     Account.valueAt (Account.mkValuationContext snapshot.journal commodity day)
@@ -140,7 +132,6 @@ foldMapConversion conversions =
 complete :: value -> Conversion value
 complete = Converted
 
--- | This projection does not apply to the value; there is nothing to convert.
 notApplicable :: Conversion value
 notApplicable = NotApplicable
 
@@ -170,9 +161,7 @@ commodityQuantity commodity =
         . HledgerAmount.amountsRaw
         . HledgerAmount.filterMixedAmountByCommodity commodity
 
-{- | A structured data-quality condition: the display-commodity conversion was
-incomplete for these commodities. Rendering to prose is a boundary concern.
--}
+-- | Rendering to prose is a boundary concern.
 newtype ConversionWarning
     = MissingConversion (NonEmpty Text)
     deriving stock (Eq, Show)

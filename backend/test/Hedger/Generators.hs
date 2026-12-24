@@ -164,11 +164,9 @@ genLedgerDate :: Gen Day
 genLedgerDate =
     addDays <$> Gen.integral (Range.linear 0 397) <*> pure (fromGregorian 2024 1 1)
 
--- | A strictly positive magnitude; callers apply the sign their recipe requires.
 genMagnitude :: Gen Decimal
 genMagnitude = fromInteger <$> Gen.integral (Range.linear 1 1000000)
 
--- | A posting for the display commodity.
 intentPosting :: Text -> Decimal -> Hledger.Posting
 intentPosting account quantity =
     nullposting
@@ -215,7 +213,7 @@ genIntentPostings intent magnitude = case intent of
         liability <- Gen.element liabilityAccountNames
         pure [intentPosting cash (negate magnitude), intentPosting liability magnitude]
 
--- | Two distinct elements of a pool that has at least two members.
+-- | The pool needs at least two members.
 genTwoDistinct :: (Eq value) => [value] -> Gen (value, value)
 genTwoDistinct values = do
     first <- Gen.element values
@@ -350,7 +348,6 @@ genPriceDirective day symbol price =
         , Hledger.pdamount = (num price){Hledger.acommodity = displayCommodity}
         }
 
--- | The commodity that valuation tests project into.
 displayCommodity :: Text
 displayCommodity = "USD"
 
@@ -358,7 +355,6 @@ displayCommodity = "USD"
 otherCommodities :: [Text]
 otherCommodities = ["EUR", "GBP", "JPY"]
 
--- | Picks the display commodity or one of a small pool of foreign commodities.
 genCommodity :: Gen Text
 genCommodity = Gen.element (displayCommodity : otherCommodities)
 
@@ -391,7 +387,7 @@ genMonth = Gen.integral (Range.linear 1 12)
 genDayOfMonth :: Gen Int
 genDayOfMonth = Gen.integral (Range.linear 1 31)
 
--- | A valid calendar day; 'fromGregorian' clips an out-of-range day-of-month.
+-- | 'fromGregorian' clips an out-of-range day-of-month.
 genDay :: Gen Day
 genDay = fromGregorian <$> genYear <*> genMonth <*> genDayOfMonth
 
@@ -407,7 +403,6 @@ formatYearMonth year month = Text.pack (show year <> "-" <> pad2 month)
 genAccountComponent :: Gen Text
 genAccountComponent = Text.pack <$> Gen.list (Range.linear 1 8) Gen.alphaNum
 
--- | A fully-qualified account name (at least two components) under a chosen top-level segment.
 genQualifiedAccountName :: Text -> Gen Text
 genQualifiedAccountName topSegment = do
     subs <- Gen.list (Range.linear 1 3) genAccountComponent

@@ -127,7 +127,6 @@ data Departure = Departure
     , statedCost :: Maybe (Text, Decimal)
     }
 
--- | Take units out, and with them their share of the stake.
 depart :: PositionKind -> Departure -> Position -> (Stake, Position)
 depart DisplayMoney departure position = (removed, after)
   where

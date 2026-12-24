@@ -497,7 +497,6 @@ pair leaving joining
         | total legs == size = [(leg, abs leg.quantity) | leg <- legs]
         | otherwise = apportion size [(leg, abs leg.quantity) | leg <- legs]
 
--- | The part of a leg that did not move.
 remainder :: Leg -> Decimal -> Maybe Leg
 remainder leg moved
     | left == 0 = Nothing
@@ -593,7 +592,6 @@ changePosition :: PositionKey -> (Position -> Position) -> Worth -> Sweep -> Swe
 changePosition key change moneyOut sweep =
     setPosition key (change (positionAt key sweep)) moneyOut sweep
 
--- | Store a position, and add its change and the money it released to its account.
 setPosition :: PositionKey -> Position -> Worth -> Sweep -> Sweep
 setPosition key@(account, commodity) position moneyOut sweep =
     own

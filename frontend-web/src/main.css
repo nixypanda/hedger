@@ -156,7 +156,6 @@ body {
     opacity var(--ui-motion-base) var(--ui-ease-standard);
 }
 
-/* Segmented control: one sliding selection pill behind equal-width labels. */
 .ui-segmented {
   display: inline-grid !important;
   grid-auto-flow: column;

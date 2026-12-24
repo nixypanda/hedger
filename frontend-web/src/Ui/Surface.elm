@@ -18,9 +18,6 @@ import Ui.Theme exposing (Theme)
 import Ui.Typography exposing (cardTitle)
 
 
-{-| How a donut and its legend share a card: stacked vertically or side by
-side.
--}
 type DonutLayout
     = DonutStacked
     | DonutBeside

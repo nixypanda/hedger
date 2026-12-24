@@ -25,6 +25,10 @@ import Data.Quantity as Quantity exposing (Quantity)
 import Lib.Number as Number
 
 
+
+-- COMMODITIES AND BALANCES
+
+
 commodityDisplaySymbol : String -> String
 commodityDisplaySymbol commodity =
     case commodity of
@@ -81,6 +85,10 @@ formatBalance balance =
             commodityDisplaySymbol (Quantity.commodity balance) ++ " " ++ quantityStr
 
 
+
+-- PERCENTAGES
+
+
 formatPercentage : Decimal -> String
 formatPercentage percentage =
     formatPercentageWithMultiplier 1 percentage
@@ -98,6 +106,10 @@ formatPercentageWithMultiplier multiplier percentage =
         |> String.toFloat
         |> Maybe.map (\value -> Number.roundedString (value * multiplier) 2 ++ "%")
         |> Maybe.withDefault "—"
+
+
+
+-- COMPACT AMOUNTS
 
 
 formatAmountDisplay : String -> Float -> String
@@ -200,6 +212,10 @@ smallValue amount =
             |> String.padLeft places '0'
             |> trimFraction
             |> (++) "0."
+
+
+
+-- FULL AMOUNTS
 
 
 formatFullAmount : String -> Decimal -> String
@@ -312,6 +328,10 @@ roundedDecimal requestedPlaces amount =
     withSign (String.startsWith "-" raw) value value
 
 
+
+-- DIGITS
+
+
 decimalParts : String -> ( String, String )
 decimalParts raw =
     let
@@ -373,6 +393,10 @@ incrementDigits digits =
         )
 
 
+
+-- COMMODITY AMOUNTS
+
+
 formatDecimalDisplay : String -> Decimal -> String
 formatDecimalDisplay commodity amount =
     formatAmountDisplay
@@ -391,6 +415,10 @@ formatMaybeDecimalDisplay commodity value =
 formatFloatDisplay : String -> Float -> String
 formatFloatDisplay commodity amount =
     formatAmountDisplay (commodityDisplaySymbol commodity) amount
+
+
+
+-- CHART AXES
 
 
 formatAxisValue : String -> Float -> String
@@ -420,6 +448,10 @@ axisAmount tick =
 
     else
         tick
+
+
+
+-- PERIODS
 
 
 periodDisplayName : String -> String

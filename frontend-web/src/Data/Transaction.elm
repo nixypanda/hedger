@@ -67,8 +67,6 @@ type alias Presentation =
     }
 
 
-{-| Find what became of a transaction after its ledger was reloaded.
--}
 successor :
     { before : List Transaction, after : List Transaction }
     -> Transaction

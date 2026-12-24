@@ -54,6 +54,8 @@ import Hedger.Domain.Valuation (
     exchangedValue,
  )
 
+-- * Amounts and accounts
+
 newtype PositiveAmount = PositiveAmount Decimal
     deriving stock (Eq, Show)
 
@@ -89,6 +91,8 @@ newtype ExpenseAccount = ExpenseAccount Text
 expenseAccountName :: ExpenseAccount -> Text
 expenseAccountName (ExpenseAccount name) = name
 
+-- * Events
+
 data FlowChange = Posted PositiveAmount | Reversed PositiveAmount
     deriving stock (Eq, Show)
 
@@ -121,6 +125,8 @@ data DatedEvent = DatedEvent
     { date :: Day
     , valued :: Conversion ActivityEvent
     }
+
+-- * Classification
 
 classifyTransaction ::
     Snapshot -> Text -> Hledger.Transaction -> ([ActivityEvent], Set Text, Set ActivityIssue)
@@ -194,6 +200,8 @@ issueBelongs group issue =
         UnsupportedAssetMovement -> AssetGroup
         AmbiguousLiabilityMovement -> LiabilityGroup
         UnsupportedLiabilityMovement -> LiabilityGroup
+
+-- * Valuation
 
 type Valuer = Day -> Hledger.MixedAmount -> Conversion PositiveAmount
 
@@ -289,6 +297,8 @@ both combine left right =
                 NotApplicable
                 Converted
                 (combine <$> conversionValue left <*> conversionValue right)
+
+-- * Labels
 
 -- | Stable labels for the transaction API; no display conversion is needed.
 activityLabelsFor :: Snapshot -> Hledger.Transaction -> [Text]

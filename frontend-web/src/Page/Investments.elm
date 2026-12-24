@@ -1407,8 +1407,6 @@ investmentCompletenessBadge theme completeness =
             Chip.statusBadge theme Chip.StatusDanger "Unavailable"
 
 
-{-| The figures of the selected period, or the current ones, laid out as sums.
--}
 investmentBreakdown :
     Viewport.ContentLayout
     -> Theme

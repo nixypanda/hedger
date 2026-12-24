@@ -161,7 +161,6 @@ hasOwnPostingDates :: Snapshot -> Hledger.Transaction -> Bool
 hasOwnPostingDates snapshot transaction =
     transaction.tindex `Set.member` snapshot.ownPostingDates
 
--- | Every day on which one of these transactions has a posting.
 postingDays :: Snapshot -> [Hledger.Transaction] -> Set Day
 postingDays snapshot transactions = Set.fromList (concatMap days transactions)
   where

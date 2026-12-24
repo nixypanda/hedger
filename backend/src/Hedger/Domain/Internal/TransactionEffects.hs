@@ -177,7 +177,6 @@ legsOf snapshot transaction = (legsWhere (> 0), legsWhere (< 0))
                         , date = fromMaybe transaction.tdate posting.pdate
                         }
 
--- | One leg per account, in posting order and dated by its first leg.
 mergeByAccount :: [Leg] -> [Leg]
 mergeByAccount legs =
     catMaybes

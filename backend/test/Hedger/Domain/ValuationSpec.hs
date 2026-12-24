@@ -87,9 +87,7 @@ conversionFromMixedMissing =
         amount <- forAll genMixedAmount
         let missing = conversionMissing (conversionFromMixed displayCommodity amount)
             commodities = [item.acommodity | item <- amountsRaw amount]
-        -- the display commodity is never reported missing
         assert (displayCommodity `Set.notMember` missing)
-        -- everything reported missing is a foreign commodity that is actually present
         assert
             ( all
                 ( \commodity ->
@@ -97,8 +95,6 @@ conversionFromMixedMissing =
                 )
                 missing
             )
-        -- conversionFromMixed and missingCommodities agree on which commodities are missing,
-        -- so a non-negligible foreign commodity is missing and a dust residual is not
         missing === missingCommodities displayCommodity amount
 
 conversionFromMixedSumWhenComplete :: Property
@@ -109,10 +105,8 @@ conversionFromMixedSumWhenComplete =
             expected = sum [item.aquantity | item <- amountsRaw amount]
         conversionValue conversion === Just (expected :: Decimal)
 
-{- | A foreign-commodity residual below the 1e-6 magnitude epsilon that
-'completeDecimal' and 'missingCommodities' ignore should not appear in
-'conversionFromMixed''s missing set either; today it has no epsilon at all,
-so this dust component is spuriously flagged missing.
+{- | The residual is below the 1e-6 magnitude that 'completeDecimal' and
+'missingCommodities' ignore, so all three must agree that it is not missing.
 -}
 conversionFromMixedIgnoresDustResidual :: IO ()
 conversionFromMixedIgnoresDustResidual =

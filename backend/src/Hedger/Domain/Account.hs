@@ -28,7 +28,6 @@ import Hledger.Data.Valuation qualified as HledgerValuation
 import Hedger.Domain.Internal.Account
 import Hedger.Domain.Snapshot (Snapshot (..))
 
--- | Collapse an account path to the first @depth@ components.
 atDepth :: DisplayDepth -> Text -> Text
 atDepth depth =
     HledgerAccountName.clipAccountName (Hledger.DepthSpec (Just (displayDepthValue depth)) [])

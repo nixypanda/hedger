@@ -6,7 +6,7 @@ journal plus any files it @include@s — and asks the 'SnapshotStore' to reload
 when one of them changes. While a journal directory is absent, it checks for
 that directory so the ledger can recover when it is provisioned.
 
-Four cases need care and are handled here:
+Three cases need care and are handled here:
 
   * Editors often save atomically (write a temporary file, then rename over the
     original). The membership check is on the final path, and any event that
@@ -20,9 +20,6 @@ Four cases need care and are handled here:
   * A new file can match an @include@ pattern, and a load can fail because of an
     included file that no snapshot lists. So the watch set also covers every file and
     include pattern the journal refers to, existing or not.
-
-  * A single save can emit several events. A short debounce coalesces a burst
-    into one reload.
 
 @fsnotify@ watches directories, not individual files, so we watch each distinct
 parent directory and filter events down to the journal files and the files that match
@@ -108,6 +105,8 @@ import Hedger.Infrastructure.SnapshotStore (
 
 import Hledger.Data.Types qualified as Hledger
 
+-- * Watch state and limits
+
 data WatchState = WatchState
     { watchedDirs :: IORef (Map (FilePath, WatchScope) (IO ()))
     , watchTargets :: IORef JournalSources
@@ -131,11 +130,11 @@ retryMicroseconds = 10_000_000
 data WatchCoverage = Watching | Incomplete
     deriving stock (Eq, Show)
 
-{- | How long to wait after the first event of a burst before reloading, so a
-single save that emits several events triggers just one reload.
--}
+-- | A single save can emit several events, which should cause one reload.
 debounceMicroseconds :: Int
 debounceMicroseconds = 100_000
+
+-- * Reloading
 
 withJournalWatcher :: SnapshotStore -> IO a -> IO a
 withJournalWatcher store action =
@@ -153,11 +152,6 @@ withJournalWatcherNamed label store action =
         reloader <- forkIO (runReloader label store manager ws requestReload wakeReloader coverage)
         action `finally` killThread reloader
 
-{- | Runs 'reloadCycle' forever, guarding each iteration so a synchronous
-exception (e.g. a watched path vanishing mid-reconcile during an atomic-rename
-storm) is logged and the loop keeps going instead of the reloader thread dying
-silently.
--}
 runReloader ::
     Text ->
     SnapshotStore ->
@@ -215,11 +209,10 @@ waitForDirectory parent = do
         then pure ()
         else threadDelay 1_000_000 >> waitForDirectory parent
 
-{- | Runs an action, catching and logging a synchronous exception so the
-caller (the reloader's @forever@ loop) can continue instead of dying.
-Asynchronous exceptions — notably the @ThreadKilled@ that 'withJournalWatcher'
-delivers via @killThread@ to stop the watcher — are rethrown untouched so the
-reloader thread stays killable.
+{- | A watched path can vanish mid-reconcile, and an uncaught exception would end the
+reloader thread silently. Asynchronous exceptions — notably the @ThreadKilled@ that
+'withJournalWatcher' delivers via @killThread@ to stop the watcher — are rethrown so
+the thread stays killable.
 -}
 guardReloaderStep :: IO () -> IO ()
 guardReloaderStep action = void (guarded (Watching <$ action))
@@ -254,6 +247,8 @@ reloadMessage result =
                 <> ")."
         Left (JournalReadFailed problem) ->
             "Journal reload after a file change failed; keeping the previous snapshot: " <> problem
+
+-- * Placing watches
 
 {- | Stopping a watch waits for its event thread, and a stop cut short there leaves a
 watch whose next stop, on shutdown, never returns. So each stop and start is not to be
@@ -344,6 +339,8 @@ watchDirectoryFor file = go (takeDirectory file) []
             then pure (candidate, missing)
             else go (takeDirectory candidate) (candidate : missing)
 
+-- * Events
+
 handleEvent :: WatchState -> IO () -> Event -> IO ()
 handleEvent ws requestReload event = do
     watched <- readIORef ws.watchTargets
@@ -362,6 +359,8 @@ handleEvent ws requestReload event = do
     when (path `Set.member` watched.files || any concerns watched.globs) requestReload
   where
     isBelow inner outer = splitDirectories outer `List.isPrefixOf` splitDirectories inner
+
+-- * Watched files
 
 watchTargets :: SnapshotStore -> IO [FilePath]
 watchTargets store = Set.toList . (.files) <$> watchedSources store

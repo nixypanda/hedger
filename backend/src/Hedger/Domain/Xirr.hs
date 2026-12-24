@@ -22,6 +22,8 @@ import Data.Maybe (fromMaybe)
 import Data.Time (Day, diffDays)
 import Numeric.RootFinding qualified as RootFinding
 
+-- * Flows and rates
+
 newtype CashFlow
     = CashFlow (Day, Decimal)
     deriving stock (Eq, Show)
@@ -50,6 +52,8 @@ cashFlowAmount (CashFlow (_, amount)) = amount
 annualRate :: AnnualRate -> Decimal
 annualRate (AnnualRate rate) = rate
 
+-- * Solving for a rate
+
 {- | Calculate an annualised internal rate of return using Actual/365 fixed.
 
 The root search works in @log (1 + rate)@ space.  This guarantees rates stay
@@ -75,6 +79,8 @@ uniqueRate candidates =
                     then Right (AnnualRate (realFracToDecimal 12 rate))
                     else Left NoConvergentRate
         _ -> Left AmbiguousRates
+
+-- * Rates on several days
 
 {- | The rate on several days: for each closing value, given in date order, that of the
 flows up to its day and the value itself.
@@ -160,6 +166,8 @@ scanAt logRate = if logRate < 0 then compounding 0 else discounting 0
         ClosingStep years _ amount : rest ->
             (total + amount * exp (negate logRate * years)) : discounting total rest
 
+-- * Preparing flows
+
 type NumericalCashFlow = (Day, Double)
 
 normalise :: [CashFlow] -> [CashFlow]
@@ -191,6 +199,8 @@ validateCashFlows flows
     | length flows < 2 = Left InsufficientCashFlows
     | not (any ((< 0) . snd) flows && any ((> 0) . snd) flows) = Left CashFlowsDoNotChangeSign
     | otherwise = Right ()
+
+-- * Root search
 
 type Bracket = ((Double, Double), (Double, Double))
 
@@ -240,6 +250,8 @@ riddersParameters =
         , RootFinding.riddersTol = RootFinding.AbsTol 0.000000000001
         }
 
+-- * Net present value
+
 {- | Cash flows reduced to the only two numbers 'npv' needs per flow: the year
 fraction since the first flow, and the amount scaled by the largest flow.
 'brackets' evaluates the same flows at every one of 'searchPoints', so the date
@@ -276,6 +288,8 @@ npv prepared logRate =
     reference
         | logRate < 0 = prepared.lastFraction
         | otherwise = 0
+
+-- * Numeric helpers
 
 distinctRoots :: [Double] -> [Double]
 distinctRoots = List.foldl' appendDistinct [] . List.sort

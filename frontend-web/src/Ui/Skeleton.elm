@@ -30,6 +30,10 @@ import Ui.Typography as Typography
 import Ui.Viewport as Viewport
 
 
+
+-- Cards
+
+
 {-| A card with the same padding, border, radius, shadow, and spacing as
 `Ui.Surface.card`, fixed to the supplied height.
 -}
@@ -87,9 +91,6 @@ metricCard theme =
         ]
 
 
-{-| Analytics timeline card: title, chart, legend, and the selected-period
-details area that the real timeline normally shows.
--}
 timelineCard : Theme -> String -> Element msg
 timelineCard theme title =
     card theme
@@ -101,9 +102,6 @@ timelineCard theme title =
         ]
 
 
-{-| Category breakdown card: title, donut region, and the category row region,
-using the same stacked/side-by-side structure and fixed height as the real card.
--}
 categoryCard :
     Theme
     -> DonutLayout
@@ -162,8 +160,6 @@ categoryContent theme donutLayout cardHeight =
             [ donut, fillBlock theme rowsHeight ]
 
 
-{-| Activity calendar card: title, calendar grid, legend, and details prompt.
--}
 activityCard : Theme -> Int -> String -> Element msg
 activityCard theme legendItems title =
     card theme
@@ -175,9 +171,6 @@ activityCard theme legendItems title =
         ]
 
 
-{-| Asset allocation card: title and allocation cells using the real grid's
-column count for the current layout.
--}
 allocationCard : Theme -> Viewport.ContentLayout -> Element msg
 allocationCard theme layout =
     let
@@ -217,9 +210,6 @@ allocationCardHeight rows =
         * Tokens.space12
 
 
-{-| Portfolio history card: header with chart-mode control, chart, selected
-period details, and legend.
--}
 historyCard : Theme -> Element msg
 historyCard theme =
     card theme
@@ -266,8 +256,6 @@ activityRing theme =
         Element.none
 
 
-{-| Chart placeholder with a real, static card title instead of a title bar.
--}
 titledChartCard :
     Theme
     -> { chartHeight : Int, title : String, showLegend : Bool }
@@ -370,6 +358,10 @@ investmentDetailsHeight =
         - Tokens.chartLegendHeight
         - 3
         * Tokens.space12
+
+
+
+-- Building blocks
 
 
 chart : Theme -> Int -> Element msg

@@ -93,11 +93,7 @@ data InvestmentsReport = InvestmentsReport
     , warnings :: [InvestmentWarning]
     }
 
-{- | Assemble the investments screen payload from the domain calculation. The
-calculation lives in "Hedger.Domain.InvestmentPerformance"; this use case only
-resolves inputs, projects the results into UI read-models, and attaches
-snapshot metadata.
--}
+-- | The calculation itself lives in "Hedger.Domain.InvestmentPerformance".
 investments :: InvestmentsRequest -> AppM InvestmentsReport
 investments request = do
     snapshotContext <- requireSnapshot

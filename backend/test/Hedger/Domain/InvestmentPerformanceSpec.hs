@@ -1109,7 +1109,6 @@ mappingsOrEmpty mappings =
         Left _ -> emptyInvestmentMappings
         Right value -> value
 
--- | Compares a per-day reference list with the bulk timeline, day by day.
 assertDaySummariesMatch :: [Day] -> [InvestmentSummary] -> [InvestmentSummary] -> IO ()
 assertDaySummariesMatch days expected actual = do
     assertEqual "same number of results" (length expected) (length actual)

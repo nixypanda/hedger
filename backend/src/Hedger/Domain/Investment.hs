@@ -49,7 +49,6 @@ data AssetClass
     | Other
     deriving stock (Eq, Ord, Show)
 
--- | A fully qualified account name: at least two colon-separated components.
 newtype AccountName = AccountName Text
     deriving stock (Eq, Ord, Show)
 
@@ -75,7 +74,6 @@ mkAssetAccount name
 assetAccountText :: AssetAccount -> Text
 assetAccountText (AssetAccount name) = accountNameText name
 
--- | A percentage in the closed interval @[0, 100]@.
 newtype Percentage = Percentage Decimal
     deriving stock (Eq, Ord, Show)
 

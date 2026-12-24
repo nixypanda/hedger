@@ -36,6 +36,10 @@ import View.Analytics.Legend as Legend
 import View.Analytics.Types exposing (ActivityTone, CalendarDisplay, LegendState(..))
 
 
+
+-- MONTH
+
+
 activityMonth :
     Theme
     ->
@@ -147,8 +151,6 @@ activityMonth theme config =
         ]
 
 
-{-| The card for a report that has no period to show.
--}
 noActivity : Theme -> String -> Element msg
 noActivity theme title =
     Surface.cardWith
@@ -282,6 +284,10 @@ dayCell config =
                 { onPress = Just (onSelect bucket), label = label }
 
 
+
+-- CATEGORIES
+
+
 activityCategories : ActivityResponse -> List BreakdownItem
 activityCategories response =
     response.buckets
@@ -322,6 +328,10 @@ addCategoryTotal category totals =
 
     else
         ( amount, category ) :: totals
+
+
+
+-- TRANSACTIONS
 
 
 activityTransactionList : Theme -> String -> List Transaction -> (Transaction -> msg) -> Element msg
@@ -371,6 +381,10 @@ activityTransactionList theme title transactions onSelect =
                     transactions
                 )
         ]
+
+
+
+-- YEAR
 
 
 activityYear :
@@ -513,6 +527,10 @@ activityYear theme config =
         ]
 
 
+
+-- TITLE AND WARNINGS
+
+
 activityTitleRow : Theme -> String -> List String -> Element msg
 activityTitleRow theme title warnings =
     Element.row
@@ -583,6 +601,10 @@ activityWarnings response =
     response
         |> Maybe.map .warnings
         |> Maybe.withDefault []
+
+
+
+-- SKELETONS
 
 
 yearLoadingSkeleton : Theme -> Int -> Int -> Int -> Element msg

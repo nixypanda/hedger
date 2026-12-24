@@ -558,11 +558,12 @@ benchmarkAssetClassMappings =
     assetPrefix name = mkAssetAccountOrError name :| []
     percentage value = either (error . Text.unpack) id (Investment.mkPercentage value)
 
--- * Analytics: net worth and cashflow both iterate every period across the
+-- * Analytics
 
--- whole journal, so their cost scales with transaction count.
+{- | Net worth and cashflow both iterate every period across the whole journal, so
+their cost scales with transaction count.
 
-{- | Every field is forced: the strict current balances are lazy 'Maybe's that
+Every field is forced: the strict current balances are lazy 'Maybe's that
 a partial weight would silently skip, hiding two whole report passes.
 -}
 netWorthWeight :: Snapshot -> Int
@@ -773,9 +774,11 @@ conversionWeight :: Conversion Decimal -> Int
 conversionWeight conversion =
     maybe 0 (length . show) (conversionValue conversion) + Set.size (conversionMissing conversion)
 
--- * Accounts: the tree values every account against the price oracle; the
+-- * Accounts
 
--- register builds an account-transactions report over every matching posting.
+{- | The tree values every account against the price oracle; the register builds an
+account-transactions report over every matching posting.
+-}
 accountTreeWeight :: Snapshot -> Int
 accountTreeWeight snapshot = sum (nodeWeight context <$> snapshot.accountTree.asubs)
   where

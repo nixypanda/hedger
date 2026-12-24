@@ -45,6 +45,8 @@ import Hledger.Data.Valuation qualified as HledgerValuation
 
 import Hedger.Domain.Snapshot (Snapshot (..))
 
+-- * Amounts of worth
+
 data Worth = Worth
     { known :: !Decimal
     , unknown :: !(Map Unknown Decimal)
@@ -113,6 +115,8 @@ lesserWorth left right
   where
     excess = left `minusWorth` right
 
+-- * Sharing and rounding
+
 {- | Splits an amount in proportion to the weights. The last part takes what rounding
 leaves, so that the parts add up exactly. Weights without a size share equally.
 -}
@@ -154,6 +158,8 @@ limitPlaces amount
 -- | Enough for sums around 1e7 to stay within 1e-6 over any number of entries.
 places :: Word8
 places = 24
+
+-- * Valuing amounts
 
 data Valuer = Valuer
     { target :: Text

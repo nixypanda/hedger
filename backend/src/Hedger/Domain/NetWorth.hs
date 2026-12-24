@@ -162,9 +162,7 @@ computeNetWorth
         liabilitiesCurrent = strictLatest liabilityTotals
         currentMissing = conversionMissing assetsCurrent <> conversionMissing liabilitiesCurrent
 
-{- | The KPI value of a periodic column series.
-
-The last period contains the as-of day and the report journal holds nothing after
+{- | The last period contains the as-of day and the report journal holds nothing after
 it, so the final column is already the current balance. What separates it from a
 KPI is only the completeness rule: a KPI is withheld unless every commodity
 converted, whereas the timeline reports a partial sum alongside its missing set.

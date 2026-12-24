@@ -25,6 +25,10 @@ import Ui.Typography as Typography
 import Ui.Viewport as Viewport exposing (Viewport)
 
 
+
+-- TYPES
+
+
 type alias Config msg =
     { notice : Maybe (Notice msg)
     , navigation : List (Destination msg)
@@ -57,6 +61,10 @@ type alias Destination msg =
     , active : Bool
     , onPress : msg
     }
+
+
+
+-- LAYOUT
 
 
 view : Env -> Config msg -> Element msg
@@ -104,6 +112,10 @@ content page =
         page
 
 
+
+-- NOTICE
+
+
 noticeView : Theme -> Maybe (Notice msg) -> Element msg
 noticeView theme maybeNotice =
     case maybeNotice of
@@ -145,6 +157,10 @@ noticeAction theme action =
                 , submittingLabel = Nothing
                 , trailing = Nothing
                 }
+
+
+
+-- NAVIGATION
 
 
 sidebar : Env -> Config msg -> Element msg
