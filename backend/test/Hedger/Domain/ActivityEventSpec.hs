@@ -65,6 +65,9 @@ activityEventSpec =
         , testCase
             "a holding that enters and leaves one account is reported as ambiguous"
             sameAccountIsAmbiguous
+        , testCase
+            "cash into or out of two accounts at once raises no issue"
+            cashIntoTwoAccountsIsClear
         , testGroup "opening account names" (fmap openingNameCase openingNames)
         , testGroup "everyday transactions" (fmap everydayCase everydayTransactions)
         ]
@@ -407,6 +410,30 @@ cashTransferIsSecondary =
         transfer <- forAll (genIntentTransaction TransferIntent)
         outcome conventionalTypes (merge movement transfer)
             === outcome conventionalTypes movement
+
+-- | Cash that all comes from outside, or all goes there, has nothing to be paired with.
+cashIntoTwoAccountsIsClear :: Assertion
+cashIntoTwoAccountsIsClear =
+    assertEqual "issues" [Set.empty, Set.empty] (issuesOf <$> [salary, rent])
+  where
+    issuesOf transaction =
+        let (_, _, issues) =
+                classifyTransaction
+                    (snapshotOf conventionalTypes transaction)
+                    "USD"
+                    transaction
+         in issues
+    salary = twoAccounts "income:salary" 1
+    rent = twoAccounts "expenses:rent" (-1)
+    twoAccounts other direction =
+        withPostings
+            ( const
+                [ usd "assets:cash:bank" (60 * direction)
+                , usd "assets:cash:wallet" (40 * direction)
+                , usd other (-100 * direction)
+                ]
+            )
+            nulltransaction
 
 sameAccountIsAmbiguous :: Assertion
 sameAccountIsAmbiguous =

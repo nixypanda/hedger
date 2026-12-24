@@ -128,9 +128,9 @@ transactionEffects snapshot transaction
                 | incoming.account == outgoing.account -> unrecognised AmbiguousAssetMovement
                 | present incomeIn -> recognised []
                 | otherwise -> recognised [CashTransferred outgoing incoming]
-            (incoming, outgoing)
-                | length incoming + length outgoing <= 1 -> recognised []
-                | otherwise -> unrecognised AmbiguousAssetMovement
+            ([], _) -> recognised []
+            (_, []) -> recognised []
+            _ -> unrecognised AmbiguousAssetMovement
     uncounted holdings =
         unrecognised $
             if length holdings == 1
