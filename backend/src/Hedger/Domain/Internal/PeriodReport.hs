@@ -28,7 +28,6 @@ import Data.Text (Text)
 import Data.Time (Day, addDays)
 
 import Hledger.Data.Amount qualified as HledgerAmount
-import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Period qualified as HledgerPeriod
 import Hledger.Data.Posting qualified as HledgerPosting
 import Hledger.Data.Types qualified as Hledger
@@ -53,11 +52,12 @@ import Hedger.Domain.Period (
     reportPeriodStart,
     takeLast,
  )
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 import Hedger.Domain.Valuation (
     Conversion (..),
     conversionFromMixed,
     conversionValue,
+    exchangedValue,
     missingCommodities,
  )
 
@@ -100,11 +100,11 @@ exact at any depth. The consolidated report is nonetheless built unclipped: a
 clipped name spanning both sides could not be attributed to either.
 -}
 reportSide ::
-    Hledger.Journal ->
+    Snapshot ->
     [Hledger.AccountType] ->
     HledgerMultiBalance.MultiBalanceReport ->
     ReportSide
-reportSide journal accountTypes report =
+reportSide snapshot accountTypes report =
     ReportSide{columns = columnSums (length report.prDates) kept, rows = kept}
   where
     kept = filter matchesType report.prRows
@@ -112,7 +112,7 @@ reportSide journal accountTypes report =
         maybe
             False
             (`elem` accountTypes)
-            (HledgerJournal.journalAccountType journal row.prrName.displayFull)
+            (accountTypeOf snapshot row.prrName.displayFull)
 
 columnSums :: Int -> [HledgerMultiBalance.MultiBalanceReportRow] -> [Hledger.MixedAmount]
 columnSums columnCount =
@@ -139,22 +139,38 @@ periodicBalanceReport
     calculation
     accumulation
     depth =
-        HledgerMultiBalance.multiBalanceReport reportSpec filteredJournal
+        HledgerMultiBalance.multiBalanceReport reportSpec reportedJournal
       where
         (reportPeriod, reportInterval) = reportWindow granularity filteredJournal windowSpec
-        valuation =
+        -- A flow is worth what was exchanged at the time, a balance its market
+        -- value. hledger values flows either at cost or at market, without a
+        -- fallback, so flows are valued before they reach the report.
+        (valuation, reportedTransactions) =
             case accumulation of
-                HledgerReportOptions.PerPeriod -> HledgerValuation.AtThen (Just commodity)
-                HledgerReportOptions.Cumulative -> HledgerValuation.AtEnd (Just commodity)
-                HledgerReportOptions.Historical -> HledgerValuation.AtEnd (Just commodity)
-        -- A flow is worth what was exchanged at the time, so a recorded cost
-        -- takes precedence over a market price, as it does in Activity. A
-        -- balance is worth its market value.
-        costing =
-            case accumulation of
-                HledgerReportOptions.PerPeriod -> HledgerValuation.ToCost
-                HledgerReportOptions.Cumulative -> HledgerValuation.NoConversionOp
-                HledgerReportOptions.Historical -> HledgerValuation.NoConversionOp
+                HledgerReportOptions.PerPeriod ->
+                    ( Nothing
+                    , filter
+                        (not . null . (.tpostings))
+                        (fmap atExchangedValue transactions)
+                    )
+                HledgerReportOptions.Cumulative ->
+                    (Just (HledgerValuation.AtEnd (Just commodity)), transactions)
+                HledgerReportOptions.Historical ->
+                    (Just (HledgerValuation.AtEnd (Just commodity)), transactions)
+        exchanged = exchangedValue snapshot commodity
+        -- Leaving out the other accounts, which the report would drop anyway,
+        -- avoids copying the whole journal.
+        atExchangedValue transaction =
+            transaction
+                { Hledger.tpostings =
+                    [ posting
+                        { Hledger.pamount =
+                            exchanged (HledgerPosting.postingDate posting) posting.pamount
+                        }
+                    | posting <- transaction.tpostings
+                    , maybe False (`elem` accountTypes) (accountTypeOf snapshot posting.paccount)
+                    ]
+                }
         baseReportOptions =
             HledgerReportOptions.defreportopts
                 { HledgerReportOptions.interval_ = reportInterval
@@ -167,8 +183,9 @@ periodicBalanceReport
         reportOptions =
             baseReportOptions
                 { HledgerReportOptions.period_ = reportPeriod
-                , HledgerReportOptions.value_ = Just valuation
-                , HledgerReportOptions.conversionop_ = Just costing
+                , HledgerReportOptions.value_ = valuation
+                , HledgerReportOptions.conversionop_ =
+                    Just HledgerValuation.NoConversionOp
                 }
         windowSpec =
             HledgerReportOptions.defreportspec
@@ -203,6 +220,7 @@ periodicBalanceReport
                 { Hledger.jtxns = transactions
                 , Hledger.jpricedirectives = pricesThroughLatest
                 }
+        reportedJournal = filteredJournal{Hledger.jtxns = reportedTransactions}
         pricesThroughLatest =
             -- hledger expands the final interval to its calendar boundary, so
             -- the price oracle must also exclude directives beyond the cutoff.

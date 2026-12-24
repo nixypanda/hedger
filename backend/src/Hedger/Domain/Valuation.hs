@@ -2,8 +2,8 @@ module Hedger.Domain.Valuation (
     -- * Projecting amounts into a display commodity
     Conversion (..),
     valueMixedAt,
+    exchangedValue,
     conversionFromMixed,
-    convertMixedAt,
     requireComplete,
     foldMapConversion,
     complete,
@@ -18,14 +18,16 @@ module Hedger.Domain.Valuation (
 import Data.Decimal (Decimal)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NonEmpty
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Time (Day)
 
 import Hledger.Data.Amount qualified as HledgerAmount
+import Hledger.Data.Journal qualified as HledgerJournal
 import Hledger.Data.Types qualified as Hledger
+import Hledger.Data.Valuation qualified as HledgerValuation
 
 import Hedger.Domain.Account (negligibleQuantity)
 import Hedger.Domain.Account qualified as Account
@@ -75,6 +77,31 @@ valueMixedAt :: Snapshot -> Text -> Day -> Hledger.MixedAmount -> Hledger.MixedA
 valueMixedAt snapshot commodity day =
     Account.valueAt (Account.mkValuationContext snapshot.journal commodity day)
 
+{- | Value what a flow exchanged on a day. A recorded cost is what was actually
+paid, so it comes first; the market price of the commodity itself is the fallback
+when the cost's own commodity cannot be converted. Apply it to a snapshot and
+commodity once and reuse the result: that shares hledger's price lookups.
+-}
+exchangedValue :: Snapshot -> Text -> Day -> Hledger.MixedAmount -> Hledger.MixedAmount
+exchangedValue snapshot commodity = \day exchanged ->
+    if all isValued (HledgerAmount.amountsRaw exchanged)
+        then exchanged
+        else foldMap (valueOn day) (HledgerAmount.amountsRaw exchanged)
+  where
+    isValued amount = amount.acommodity == commodity && isNothing amount.acost
+    oracle = HledgerValuation.journalPriceOracle False snapshot.journal
+    styles = HledgerJournal.journalCommodityStyles snapshot.journal
+    valueOn day amount
+        | not (converted atCost) && converted atMarket = atMarket
+        | otherwise = atCost
+      where
+        atCost = marketValue (HledgerAmount.amountCost amount)
+        atMarket = marketValue (HledgerAmount.amountStripCost amount)
+        marketValue =
+            HledgerValuation.mixedAmountValueAtDate oracle styles (Just commodity) day
+                . HledgerAmount.mixedAmount
+    converted = all ((== commodity) . (.acommodity)) . HledgerAmount.amountsRaw
+
 {- | Sum the display-commodity components of an already-valued amount, recording
 any non-negligible foreign commodities as missing.
 -}
@@ -93,23 +120,6 @@ conversionFromMixed commodity amount =
             , item.acommodity /= commodity
             ]
     projected = HledgerAmount.amountsRaw amount
-
--- | Value an amount at a date and require a complete conversion for a result.
-convertMixedAt :: Snapshot -> Text -> Day -> Hledger.MixedAmount -> Conversion Decimal
-convertMixedAt snapshot commodity day amount =
-    case NonEmpty.nonEmpty (Set.toList missing) of
-        Nothing -> Converted (commodityQuantity commodity valued)
-        Just uncoverted -> Unconverted uncoverted
-  where
-    valued = valueMixedAt snapshot commodity day amount
-    missing =
-        Set.fromList
-            [ item.acommodity
-            | item <- projected
-            , abs item.aquantity >= negligibleQuantity
-            , item.acommodity /= commodity
-            ]
-    projected = HledgerAmount.amountsRaw valued
 
 requireComplete :: Conversion value -> Conversion value
 requireComplete = \case

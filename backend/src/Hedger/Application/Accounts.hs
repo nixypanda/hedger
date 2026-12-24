@@ -14,7 +14,6 @@ import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Time (Day, fromGregorian)
 
-import Hledger.Data.AccountName qualified as HledgerAccountName
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Application.AccountRegisterQuery (RegisterPageRequest (..))
@@ -23,7 +22,7 @@ import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSna
 import Hedger.Application.Common (SnapshotMetadata, metadataFor)
 import Hedger.Config (Config (..))
 import Hedger.Domain.Account qualified as Account
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 
 data AccountTreeNode = AccountTreeNode
     { path :: Text
@@ -64,26 +63,26 @@ accountsTree requestedCommodity = do
         AccountsTree
             { metadata = responseMetadata
             , accounts =
-                toAccountTreeNode snapshot.journal valuationContext <$> snapshot.accountTree.asubs
+                toAccountTreeNode snapshot valuationContext <$> snapshot.accountTree.asubs
             , displayCommodity
             , valuationDate
             }
 
 toAccountTreeNode ::
-    Hledger.Journal ->
+    Snapshot ->
     Account.ValuationContext ->
     Hledger.Account Hledger.BalanceData ->
     AccountTreeNode
-toAccountTreeNode journal valuationContext account =
+toAccountTreeNode snapshot valuationContext account =
     AccountTreeNode
         { path = account.aname
         , name = accountLeafName account.aname
-        , accountType = HledgerAccountName.accountNameType journal.jaccounttypes account.aname
+        , accountType = accountTypeOf snapshot account.aname
         , hasChildren = not (null account.asubs)
         , directBalances = direct
         , subtreeBalances = subtree
         , valuation = Account.valueBalances valuationContext direct subtree
-        , children = toAccountTreeNode journal valuationContext <$> account.asubs
+        , children = toAccountTreeNode snapshot valuationContext <$> account.asubs
         }
   where
     direct = Hledger.bdexcludingsubs (totalBalanceData account.adata)

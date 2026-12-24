@@ -15,6 +15,8 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 
+import Hledger.Data.Amount qualified as HledgerAmount
+import Hledger.Data.Posting qualified as HledgerPosting
 import Hledger.Data.Types qualified as Hledger
 
 import Hedger.Domain.Account (DisplayDepth (..))
@@ -30,14 +32,20 @@ import Hedger.Domain.Internal.PeriodReport (
     reportTotals,
     selectedPeriod,
  )
-import Hedger.Domain.Period (Granularity, ReportPeriod, reportPeriodKey, reportPeriodStart)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Period (
+    Granularity,
+    ReportPeriod,
+    reportPeriodEnd,
+    reportPeriodKey,
+    reportPeriodStart,
+ )
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 import Hedger.Domain.Valuation (Conversion (..), conversionValue)
 
 data CashflowFigures = CashflowFigures
     { timeline :: [TimelinePoint]
     , available :: Bool
-    -- ^ False only when there are flows and none of them could be converted.
+    -- ^ False only when there are flows and no period with flows converted any.
     , totalCount :: Int
     , filteredCount :: Int
     , incomeBreakdownPeriod :: Text
@@ -68,7 +76,7 @@ computeCashflow
     negativeDepth =
         CashflowFigures
             { timeline = points
-            , available = available
+            , available
             , totalCount = length snapshot.transactions
             , filteredCount = length matched
             , incomeBreakdownPeriod = fst incomeBreakdown
@@ -79,8 +87,10 @@ computeCashflow
             }
       where
         combinedReport = incomeExpensePeriodicReport snapshot matched granularity commodity
-        incomeSide = reportSide snapshot.journal [Hledger.Revenue, Hledger.Gain] combinedReport
-        expenseSide = reportSide snapshot.journal [Hledger.Expense] combinedReport
+        flowTypes = fmap Just (Hledger.Expense : incomeTypes)
+        incomeTypes = [Hledger.Revenue, Hledger.Gain]
+        incomeSide = reportSide snapshot incomeTypes combinedReport
+        expenseSide = reportSide snapshot [Hledger.Expense] combinedReport
         reportPeriods = reportPeriodsFrom granularity combinedReport
         dataPeriods = periodsWithData granularity matched reportPeriods
         dataPeriodKeys = Set.fromList (fmap reportPeriodKey dataPeriods)
@@ -91,7 +101,7 @@ computeCashflow
                 (<>)
                 (periodsMissing commodity incomeSide)
                 (periodsMissing commodity expenseSide)
-        dataPoints =
+        points =
             filter
                 ((`Set.member` dataPeriodKeys) . (.period))
                 ( zipWith4
@@ -101,8 +111,26 @@ computeCashflow
                     expenseTotals
                     periodMissing
                 )
-        available = null dataPoints || any hasConvertedFlow dataPoints
-        points = if available then dataPoints else []
+        flowDays =
+            Set.fromList
+                [ HledgerPosting.postingDate posting
+                | transaction <- matched
+                , posting <- transaction.tpostings
+                , accountTypeOf snapshot posting.paccount `elem` flowTypes
+                , not (HledgerAmount.mixedAmountIsZero posting.pamount)
+                ]
+        flowPeriods =
+            Set.fromList
+                [ reportPeriodKey period
+                | period <- dataPeriods
+                , any (`Set.member` flowDays) [reportPeriodStart period .. reportPeriodEnd period]
+                ]
+        flowPoints = filter ((`Set.member` flowPeriods) . (.period)) points
+        -- Finding the flows reads every posting, so do it only when it matters.
+        available =
+            all (Set.null . (.missing)) points
+                || null flowPoints
+                || any hasConvertedFlow flowPoints
         incomeBreakdown =
             breakdownItemsFor
                 negate

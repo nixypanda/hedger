@@ -37,6 +37,7 @@ import Hedger.Interface.HTTP.Core.Common (
     servantError,
     toResponseMetadata,
     valuationCompletenessText,
+    valuedQuantities,
  )
 
 -- DTO declaration
@@ -190,8 +191,8 @@ valuationDto displayCommodity valuationDate valued =
     AccountValuationDto
         { asOf = valuationDate
         , commodity = displayCommodity
-        , directBalances = commodityQuantities valued.directBalance
-        , subtreeBalances = commodityQuantities valued.subtreeBalance
+        , directBalances = valuedQuantities displayCommodity valued.directBalance
+        , subtreeBalances = valuedQuantities displayCommodity valued.subtreeBalance
         , completeness = valuationCompletenessText valued.completeness
         }
 
@@ -230,6 +231,6 @@ valueDto :: Text -> Hledger.MixedAmount -> Hledger.MixedAmount -> RegisterValueD
 valueDto displayCommodity rawAmount valuedAmount =
     RegisterValueDto
         { raw = commodityQuantities rawAmount
-        , display = commodityQuantities valuedAmount
+        , display = valuedQuantities displayCommodity valuedAmount
         , completeness = projectedCompletenessText displayCommodity valuedAmount
         }

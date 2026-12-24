@@ -119,6 +119,19 @@ Every screen distinguishes the same states:
 The frontend keeps stale content visible during a refresh instead of replacing
 it with a loading spinner.
 
+## Account types
+
+Hedger uses hledger's account types and guesses nothing else from names. hledger
+recognises cash in accounts such as `assets:bank`, `assets:cash`,
+`assets:checking`, `assets:current`, and `assets:savings`. Declare any other cash
+account, for example a wallet, or Hedger treats it as an investment:
+
+```journal
+account assets:wallet  ; type: C
+```
+
+Subaccounts inherit the declaration.
+
 ## Roadmap
 
 Hedger needs no feature beyond these at present.

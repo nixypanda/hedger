@@ -4,6 +4,8 @@ module Hedger.Interface.HTTP.Core.Common (
     accountTypeText,
     commodityQuantities,
     decimalText,
+    moneyText,
+    valuedQuantities,
     granularityText,
     investmentCompletenessText,
     parseGranularity,
@@ -107,11 +109,33 @@ data CommodityQuantity = CommodityQuantity
     deriving anyclass (ToJSON, FromJSON)
 
 commodityQuantities :: Hledger.MixedAmount -> [CommodityQuantity]
-commodityQuantities =
-    fmap toCommodityQuantity . HledgerAmount.amountsRaw . HledgerAmount.mixedAmountStripCosts
+commodityQuantities = fmap toCommodityQuantity . commodityAmounts
+
+commodityAmounts :: Hledger.MixedAmount -> [Hledger.Amount]
+commodityAmounts = HledgerAmount.amountsRaw . HledgerAmount.mixedAmountStripCosts
 
 decimalText :: Decimal -> Text
 decimalText = Text.pack . show
+
+-- | A computed amount of money. What the domain treats as dust reads as zero.
+moneyText :: Decimal -> Text
+moneyText amount
+    | abs amount < Account.negligibleQuantity = "0"
+    | otherwise = decimalText amount
+
+{- | The components of an amount valued in the display commodity. Components that
+could not be converted are raw quantities and keep their digits.
+-}
+valuedQuantities :: Text -> Hledger.MixedAmount -> [CommodityQuantity]
+valuedQuantities displayCommodity = fmap projected . commodityAmounts
+  where
+    projected amount
+        | amount.acommodity == displayCommodity =
+            CommodityQuantity
+                { commodity = displayCommodity
+                , quantity = moneyText amount.aquantity
+                }
+        | otherwise = toCommodityQuantity amount
 
 parseGranularity :: Text -> Either AppError Granularity
 parseGranularity value =

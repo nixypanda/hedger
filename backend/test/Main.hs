@@ -5,12 +5,14 @@ module Main (
 import Test.Tasty (defaultMain, testGroup)
 
 import Hedger.Application.AccountRegisterQuerySpec (accountRegisterQuerySpec)
+import Hedger.Application.AnalyticsSpec (analyticsSpec)
 import Hedger.Application.AppMSpec (appMSpec)
 import Hedger.Application.EventsSpec (eventsSpec)
 import Hedger.Application.Internal.CursorSpec (cursorSpec)
 import Hedger.Application.TransactionQuerySpec (transactionQuerySpec)
 import Hedger.ConfigSpec (configSpec)
 import Hedger.Domain.AccountSpec (accountSpec)
+import Hedger.Domain.ActivityEventSpec (activityEventSpec)
 import Hedger.Domain.ActivitySpec (activitySpec)
 import Hedger.Domain.CashflowSpec (cashflowSpec)
 import Hedger.Domain.InvestmentPerformanceSpec (investmentsSpec)
@@ -37,6 +39,7 @@ main =
             , investmentsSpec
             , investmentSpec
             , netWorthSpec
+            , activityEventSpec
             , activitySpec
             , cashflowSpec
             , snapshotStoreSpec
@@ -54,4 +57,5 @@ main =
             , xirrSpec
             , appMSpec
             , accountRegisterQuerySpec
+            , analyticsSpec
             ]

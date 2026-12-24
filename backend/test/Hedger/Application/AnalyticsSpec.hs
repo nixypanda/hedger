@@ -1,0 +1,79 @@
+module Hedger.Application.AnalyticsSpec (
+    analyticsSpec,
+) where
+
+import Control.Monad.IO.Class (liftIO)
+import Data.Text (Text)
+import Data.Text qualified as Text
+import Hedgehog (Gen, Property, annotateShow, cover, evalEither, forAll, property, (===))
+import Hedgehog.Gen qualified as Gen
+import Hedgehog.Range qualified as Range
+import Test.Tasty (TestTree, testGroup, withResource)
+import Test.Tasty.Hedgehog (testProperty)
+
+import Hedger.Application.Analytics (
+    AnalyticsRequest (..),
+    CashflowReport (..),
+    Granularity (..),
+    cashflow,
+ )
+import Hedger.Application.AppM (Env (..), runAppM)
+import Hedger.Application.PageRequest (maximumPageLimit)
+import Hedger.Application.TransactionQuery (TransactionPageRequest (..))
+import Hedger.Application.Transactions (TransactionList (..), transactionList)
+import Hedger.Domain.Account (DisplayDepth (..))
+import Hedger.TestHelpers (configuration, loadedStore)
+
+analyticsSpec :: TestTree
+analyticsSpec =
+    withResource (fmap environmentFor loadedStore) (const (pure ())) $ \environment ->
+        testGroup
+            "analytics"
+            [ testProperty
+                "a query selects as many transactions on a dashboard as on the transactions page"
+                (queriesAgreeAcrossScreens environment)
+            ]
+  where
+    environmentFor store =
+        Env{config = configuration, snapshotStore = store, ledgerId = "default"}
+
+queriesAgreeAcrossScreens :: IO Env -> Property
+queriesAgreeAcrossScreens getEnvironment =
+    property $ do
+        query <- forAll genQuery
+        environment <- liftIO getEnvironment
+        listed <- evalEither =<< liftIO (runAppM environment (transactionList (listRequest query)))
+        report <- evalEither =<< liftIO (runAppM environment (cashflow (cashflowRequest query)))
+        let selected = length listed.transactions
+        annotateShow (selected, report.totalCount)
+        cover 30 "selects some but not all" (selected > 0 && selected < report.totalCount)
+        cover 20 "uses an account type" ("type:" `Text.isInfixOf` query)
+        report.filteredCount === selected
+  where
+    listRequest query =
+        TransactionPageRequest{query = Just query, limit = maximumPageLimit, cursor = Nothing}
+    cashflowRequest query =
+        AnalyticsRequest
+            { query = Just query
+            , granularity = Monthly
+            , displayCommodity = Nothing
+            , positivePeriod = Nothing
+            , negativePeriod = Nothing
+            , positiveDepth = Depth1
+            , negativeDepth = Depth1
+            }
+
+genQuery :: Gen Text
+genQuery = Text.unwords <$> Gen.list (Range.linear 1 3) genTerm
+
+genTerm :: Gen Text
+genTerm = do
+    negation <- Gen.element ["", "not:"]
+    term <-
+        Gen.choice
+            [ ("type:" <>) <$> Gen.element ["a", "c", "l", "r", "x", "e", "al", "rx"]
+            , ("acct:" <>) <$> Gen.element ["cash", "expenses", "liabilities", "investments"]
+            , ("cur:" <>) <$> Gen.element ["INR", "USD", "AAPL"]
+            , Gen.element ["date:2023", "date:2024", "amt:>5000", "desc:salary"]
+            ]
+    pure (negation <> term)

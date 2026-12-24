@@ -21,7 +21,7 @@ backend/src/Hedger/
     NetWorth.hs              # balance-sheet stock and return decomposition
     Period.hs                # granularity and period math
     Snapshot.hs              # the immutable snapshot record
-    Transaction.hs           # transaction classification and presentation
+    Transaction.hs           # the main label of a transaction
     Valuation.hs             # display-commodity projection, warnings
     Xirr.hs                  # XIRR solver
     Internal/
@@ -31,6 +31,7 @@ backend/src/Hedger/
       NetWorth.hs
       PeriodReport.hs
       Transaction.hs
+      TransactionEffects.hs  # what a transaction does; source of labels and activity
   Application/
     AppM.hs                  # ReaderT Env (ExceptT AppError IO)
     AccountRegisterQuery.hs  # register query logic
@@ -196,15 +197,16 @@ The domain layer uses hledger types directly. There is no anti-corruption layer 
 hledger *is* the domain vocabulary.
 
 - `Snapshot` — the immutable record containing the journal, transaction list,
-  account tree, latest journal date, and revision. The latest journal date is the
+  account tree, latest journal date, and revision, with every account's type and
+  the commodities the journal uses as money resolved once. The latest journal date is the
   latest transaction or posting date, whichever is later, because reports count
   postings on their own dates.
 - `Account` — account tree traversal, direct/subtree balances, valuation
   projection with completeness status. Quantities below 0.000001 are rounding
   dust and do not make a valuation partial.
-- `Transaction` — transaction classification (`income`, `expense`, `transfer`,
+- `Transaction` — the main label derived from the effects below (`income`, `expense`, `transfer`,
   `opening_balance`, `borrowing`, `repayment`, `asset_acquisition`,
-  `asset_disposal`, `asset_reallocation`, `unclassified`) and presentation.
+  `asset_disposal`, `asset_reallocation`, `unclassified`).
 - `Investment` — investment and asset-class mappings parsed from configuration.
 - `InvestmentPerformance` — cost basis, return percentage, gain attribution
   (attributed income, realised gain, unrealised gain).
@@ -215,11 +217,12 @@ hledger *is* the domain vocabulary.
   and counted in `incompletePeriods`.
 - `Cashflow` — income/expense period reports with category breakdowns. Expenses
   are positive when spent and negative when a refund outweighs them, so
-  `positive - negative` is always `net`. Amounts with a cost are taken at cost
-  and then converted at the period's prices. A period with unconvertible amounts
+  `positive - negative` is always `net`. Flows are valued like Activity's (see
+  below). A period with unconvertible amounts
   reports the part that converts, is marked `partial`, and lists its
-  `missingCommodities`. `timelineAvailable` is false only when nothing at all
-  could be converted.
+  `missingCommodities`. `timelineAvailable` is false when there are income or
+  expense postings and no period that contains one could convert any. The timeline
+  is returned either way, so that clients can still navigate periods.
 - `Activity` and `ActivityEvent` — posting-level movements and quantified
   calendars (see below).
 - `Valuation` — display-commodity conversion using dated market prices. Missing
@@ -228,6 +231,65 @@ hledger *is* the domain vocabulary.
 - `Period` — granularity (monthly/yearly), period-window math, fiscal years.
 - `Xirr` — the XIRR solver over dated cash flows.
 - `Error` — domain error types.
+
+### Account types
+
+An account's type is its declared `type:` tag, else that of its nearest declared
+parent, else what hledger infers from its name. `Snapshot.accountTypeOf` answers
+this for every calculation and response; nothing else looks at account names, with
+the exception of opening entries described below. "Cash" always means hledger's
+`Cash` type; every other asset is a holding. hledger only recognises names such as
+`assets:bank`, `assets:cash`, `assets:checking`, `assets:current`, and
+`assets:savings`, so declare any other cash account:
+
+```journal
+account assets:wallet  ; type: C
+```
+
+Without the declaration, spending from that account would look like selling a
+holding.
+
+### Transaction effects
+
+`Internal.TransactionEffects` reads what a transaction does from the types and
+signs of its postings. The `effects` labels, the main label, and Activity all come
+from that one result.
+
+- Postings to `Conversion` accounts are ignored. Postings of one account on the
+  same side count as one when a transfer or refinancing is paired.
+- **Opening or closing entry:** no posting is to an income or expense account, and
+  one is to an `Equity` account with a name component that is `opening`, `closing`,
+  `initial`, `starting`, or `migration`, optionally followed by `balance` or
+  `balances` and a number. Several may be joined by `/`, as in the
+  `equity:opening/closing balances` of `hledger close`. Other words in the
+  component, as in `equity:house closing costs`, rule it out. It has no effects.
+- **Holdings:** incoming ones are acquired if cash goes out or debt increases.
+  Outgoing ones are disposed if cash comes in or debt decreases. One in and one
+  out of different accounts is a transfer if the same units arrive that left, or if
+  neither cash nor debt moves (a switch); otherwise, as in a part exchange, one is
+  acquired and the other disposed. Several in with any out, or the reverse, is
+  ambiguous.
+- **Cash:** it matters only when no holding moves. One in and one out of different
+  accounts is a transfer, unless the transaction posts income.
+- **Debt:** a decrease paid from any asset is a repayment, and so is one withheld
+  from income that otherwise arrives as cash. A decrease against income alone is
+  forgiveness.
+
+An entry with only income, expense, and equity postings, such as closing a year to
+retained earnings, is labelled `transfer`; its income and expense still count.
+Otherwise the main label is the first that applies: opening balance, asset
+acquisition, disposal, transfer (`asset_reallocation` for a holding, `transfer` for cash),
+refinancing (`transfer`), a loan paid out in cash, repayment, debt forgiveness
+(`repayment`), income, expense, other borrowing, and borrowing reversal
+(`repayment`). A donation in kind is labelled `expense`. Without effects it is
+`transfer` if only cash and equity moved and `unclassified` otherwise. The kinds of
+postings decide three exceptions, never their amounts:
+
+- A disposal leads an acquisition when cash comes in or debt decreases and no cash
+  goes out.
+- Income leads a repayment when cash comes in.
+- An expense leads income when cash goes out or debt increases and no cash comes in:
+  the income is then a discount.
 
 ### Activity model
 
@@ -251,8 +313,17 @@ A disposal does not require proceeds: when units of a non-currency commodity
 leave an asset account and the same quantity is posted to expenses (a donation,
 gift, or write-off), the transaction is both a `Disposed` movement and an
 expense. Currency-denominated reductions such as depreciation are not disposals,
-because the asset is still owned. Currencies are recognised using hledger's
-currency table.
+because the asset is still owned. A commodity is a currency if a cash account
+holds it or a cost or `P` directive is expressed in it. Otherwise a code in
+hledger's currency table counts only if the commodity is never priced itself, so a
+share with the ticker `ALL` stays a share.
+
+An event belongs to the date of its posting, or to the transaction's date if the
+posting has none; a transfer or refinancing uses its source posting's date. It is
+bucketed and valued on that date. `Valuation.exchangedValue` takes an amount at its
+recorded cost, or at the market price of its own commodity when the cost cannot
+be converted. A one-sided event keeps the part that converts; a transfer or
+refinancing is left out unless both legs convert completely.
 
 Opening balances, equity-only movements, valuation changes without postings, and
 unrecognised or ambiguous transactions are outside Activity; they remain visible
@@ -400,7 +471,7 @@ the additive `increase`, `decrease`, `reallocated`,
 `categories`, and `directions` fields. Warnings include conversion gaps and
 unpaired or unsupported movements. All four kinds apply the supplied transaction
 query. Transaction presentation exposes an additive `effects` list alongside the
-legacy single `classification` label.
+single main `classification` label.
 
 ### Investments
 

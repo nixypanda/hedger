@@ -60,6 +60,7 @@ library
     Hedger.Domain.Internal.InvestmentPerformance
     Hedger.Domain.Internal.NetWorth
     Hedger.Domain.Internal.Transaction
+    Hedger.Domain.Internal.TransactionEffects
     Hedger.Domain.Investment
     Hedger.Domain.InvestmentPerformance
     Hedger.Domain.NetWorth
@@ -145,6 +146,7 @@ test-suite hedger-backend-test
     Hedger.Application.EventsSpec
     Hedger.Application.TransactionQuerySpec
     Hedger.Domain.AccountSpec
+    Hedger.Domain.ActivityEventSpec
     Hedger.Domain.ActivitySpec
     Hedger.Domain.CashflowSpec
     Hedger.Domain.InvestmentPerformanceSpec
@@ -157,6 +159,7 @@ test-suite hedger-backend-test
     Hedger.Domain.XirrSpec
     Hedger.Generators
     Hedger.Application.AccountRegisterQuerySpec
+    Hedger.Application.AnalyticsSpec
     Hedger.Application.Internal.CursorSpec
     Hedger.Infrastructure.JournalWatcherSpec
     Hedger.Infrastructure.SnapshotStoreSpec

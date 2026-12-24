@@ -19,6 +19,7 @@ import Hedger.Interface.HTTP.Core.Common (
     decimalText,
     granularityText,
     investmentCompletenessText,
+    moneyText,
     parseGranularity,
     runAction,
     servantError,
@@ -156,13 +157,13 @@ toResponse report =
 toSummary :: Performance.InvestmentSummary -> InvestmentSummaryDto
 toSummary value =
     InvestmentSummaryDto
-        { marketValue = decimalText <$> Performance.summaryMarketValue value
-        , purchaseCost = decimalText <$> Performance.summaryPurchaseCost value
-        , gainLoss = decimalText <$> Performance.summaryGainLoss value
+        { marketValue = moneyText <$> Performance.summaryMarketValue value
+        , purchaseCost = moneyText <$> Performance.summaryPurchaseCost value
+        , gainLoss = moneyText <$> Performance.summaryGainLoss value
         , xirr = decimalText <$> Performance.summaryXirr value
-        , attributedIncome = decimalText <$> Performance.summaryAttributedIncome value
-        , realisedGain = decimalText <$> Performance.summaryRealisedGain value
-        , totalProfit = decimalText <$> Performance.summaryTotalProfit value
+        , attributedIncome = moneyText <$> Performance.summaryAttributedIncome value
+        , realisedGain = moneyText <$> Performance.summaryRealisedGain value
+        , totalProfit = moneyText <$> Performance.summaryTotalProfit value
         , completeness = investmentCompletenessText (Performance.summaryCompleteness value)
         }
 
@@ -200,7 +201,7 @@ toAssetClassAllocation :: Investments.AssetClassAllocation -> AssetClassAllocati
 toAssetClassAllocation value =
     AssetClassAllocationDto
         { assetClass = assetClassText value.assetClass
-        , marketValue = decimalText <$> value.marketValue
+        , marketValue = moneyText <$> value.marketValue
         , currentPercentage = decimalText <$> value.currentPercentage
         , targetPercentage = decimalText <$> value.targetPercentage
         }

@@ -46,9 +46,9 @@ import Hledger.Query qualified as HledgerQuery
 
 import Hedger.Application.AppM (AppM, Env (..), SnapshotContext (..), requireSnapshot)
 import Hedger.Application.Common (
-    AccountTypeClassifier,
+    LedgerClassifier,
     SnapshotMetadata,
-    accountTypeClassifier,
+    ledgerClassifier,
     metadataFor,
  )
 import Hedger.Application.TransactionQuery (parseHledgerQuery)
@@ -81,7 +81,7 @@ import Hedger.Domain.NetWorth (
     computeNetWorth,
  )
 import Hedger.Domain.Period (Granularity (..), atIndex, epoch, monthOfYearValue, reportPeriodKey)
-import Hedger.Domain.Snapshot (Snapshot (..))
+import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
 -- * Requests (unresolved boundary inputs) and UI read-models
@@ -131,7 +131,7 @@ data NetWorthReport = NetWorthReport
     , performance :: [PerformancePoint]
     , incompletePeriods :: Int
     , warnings :: [ConversionWarning]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 data CashflowReport = CashflowReport
@@ -145,7 +145,7 @@ data CashflowReport = CashflowReport
     , incomeBreakdown :: CategoryBreakdown
     , expenseBreakdown :: CategoryBreakdown
     , warnings :: [ConversionWarning]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 data ActivityBucket = ActivityBucket
@@ -180,7 +180,7 @@ data ActivityReport = ActivityReport
     , buckets :: [ActivityBucket]
     , warnings :: [ConversionWarning]
     , issues :: [ActivityIssue]
-    , classifyAccount :: AccountTypeClassifier
+    , classifier :: LedgerClassifier
     }
 
 -- * Use cases: resolve inputs, call the domain, project figures into read-models.
@@ -222,7 +222,7 @@ netWorth request = do
             , performance = figures.performance
             , incompletePeriods = figures.incompletePeriods
             , warnings = conversionWarnings figures.missing
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshot
             }
 
 cashflow :: AnalyticsRequest -> AppM CashflowReport
@@ -256,7 +256,7 @@ cashflow request = do
             , expenseBreakdown =
                 categoryBreakdown figures.expenseBreakdownPeriod figures.expenseBreakdownItems
             , warnings = conversionWarnings figures.missing
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshot
             }
 
 activity :: ActivityRequest -> AppM ActivityReport
@@ -292,7 +292,7 @@ activity request = do
             , buckets = toActivityBuckets figures.buckets
             , warnings = conversionWarnings figures.missing
             , issues = Set.toAscList figures.issues
-            , classifyAccount = accountTypeClassifier snapshot.journal
+            , classifier = ledgerClassifier snapshot
             }
 
 -- * Input resolution
@@ -311,7 +311,12 @@ parseTransactions snapshot requested = do
     let canonical = Text.strip (fromMaybe "" requested)
         reference = fromMaybe epoch snapshot.latestJournalDate
     parsed <- either throwError pure (parseHledgerQuery reference canonical)
-    pure (filter (HledgerQuery.matchesTransaction parsed) snapshot.transactions)
+    -- Only the account-type-aware matcher can answer @type:@ queries.
+    pure
+        ( filter
+            (HledgerQuery.matchesTransactionExtra (accountTypeOf snapshot) parsed)
+            snapshot.transactions
+        )
 
 -- * Read-model shaping (presentation, not calculation)
 kpiFor :: Maybe Text -> (TimelinePoint -> Decimal) -> [TimelinePoint] -> Kpi

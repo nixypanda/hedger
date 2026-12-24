@@ -111,8 +111,8 @@ computeNetWorth
             }
       where
         combinedReport = assetLiabilityPeriodicReport snapshot matched granularity commodity
-        assetSide = reportSide snapshot.journal [Hledger.Asset, Hledger.Cash] combinedReport
-        liabilitySide = reportSide snapshot.journal [Hledger.Liability] combinedReport
+        assetSide = reportSide snapshot [Hledger.Asset, Hledger.Cash] combinedReport
+        liabilitySide = reportSide snapshot [Hledger.Liability] combinedReport
         -- CalcGain is a different balance calculation, so it cannot share the report above.
         gainSide = wholeReport (gainPeriodicReport snapshot matched granularity commodity)
         reportPeriods = reportPeriodsFrom granularity combinedReport

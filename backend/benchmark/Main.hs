@@ -23,9 +23,9 @@ import Hedger.Application.AccountRegisterQuery (
  )
 import Hedger.Application.AppM (Env (..), runAppM)
 import Hedger.Application.Common (
-    AccountTypeClassifier,
+    LedgerClassifier,
     SnapshotMetadata (..),
-    accountTypeClassifier,
+    ledgerClassifier,
  )
 import Hedger.Application.Investments qualified as Investments
 import Hedger.Application.PageRequest (allDates, defaultPageLimit)
@@ -132,7 +132,7 @@ fixtureBenchmarks :: (String, Text.Text) -> Benchmark
 fixtureBenchmarks (name, path) =
     env (loadFixtureInput path) $ \input ->
         let snapshot = input.snapshot
-            classify = accountTypeClassifier snapshot.journal
+            classify = ledgerClassifier snapshot
             context = prepareContext snapshot
          in bgroup
                 name
@@ -382,7 +382,7 @@ queryWeight snapshot query =
         Left _ -> 0
         Right page ->
             projectionWeight
-                (toTransactions (accountTypeClassifier snapshot.journal) page.transactions)
+                (toTransactions (ledgerClassifier snapshot) page.transactions)
 
 -- * Investments
 investmentSummary :: Snapshot -> Day -> Performance.InvestmentSummary
@@ -935,10 +935,16 @@ deriveXirrFlows snapshot =
                         <> [Xirr.cashFlow terminal (fromIntegral (contributionCount + 1000))]
 
 -- * Transactions projection and JSON encoding
-responseFor :: AccountTypeClassifier -> [Hledger.Transaction] -> TransactionsResponse
+responseFor :: LedgerClassifier -> [Hledger.Transaction] -> TransactionsResponse
 responseFor classify transactions =
     TransactionsResponse
-        { metadata = ResponseMetadata{revision = "benchmark", freshness = "fresh", warnings = []}
+        { metadata =
+            ResponseMetadata
+                { ledgerId = "benchmark"
+                , revision = "benchmark"
+                , freshness = "fresh"
+                , warnings = []
+                }
         , transactions = toTransactions classify transactions
         , nextCursor = Nothing
         }
