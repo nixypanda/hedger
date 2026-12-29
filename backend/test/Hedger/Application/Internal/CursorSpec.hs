@@ -9,6 +9,7 @@ import Hedgehog (Gen, Property, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (Assertion, assertEqual, testCase)
 import Test.Tasty.Hedgehog (testProperty)
 
 import Hedger.Application.Internal.Cursor (
@@ -17,7 +18,7 @@ import Hedger.Application.Internal.Cursor (
     encodeRegisterCursor,
     encodeTransactionCursor,
  )
-import Hedger.Application.PageRequest (DateRange, mkDateRange)
+import Hedger.Application.PageRequest (DateRange, allDates, mkDateRange)
 import Hedger.Domain.Error (AppError (..))
 
 cursorSpec :: TestTree
@@ -35,6 +36,7 @@ cursorSpec =
             [ testProperty "roundtrip: decode . encode = Right offset" registerRoundtrip
             , testProperty "rejects tampered checksum" registerRejectsTamperedChecksum
             , testProperty "rejects malformed cursors" registerRejectsMalformedCursors
+            , testCase "rejects a cursor from when the oldest entries came first" rejectsOldestFirst
             ]
         ]
 
@@ -111,6 +113,27 @@ registerRejectsMalformedCursors =
         case decodeRegisterCursor revision account commodity dateRange malformed of
             Left (InvalidCursor _) -> return ()
             other -> fail $ "expected InvalidCursor, got: " <> show other
+
+rejectsOldestFirst :: Assertion
+rejectsOldestFirst =
+    assertEqual
+        "decoded"
+        (Left (InvalidCursor "The cursor ordering is not supported."))
+        (decodeRegisterCursor "revision" "assets" "INR" allDates oldestFirst)
+  where
+    oldestFirst =
+        Text.intercalate
+            "."
+            [ "register-v2"
+            , "50"
+            , "b5f927bae9a11c2967a368e3e9bd9e75"
+            , "32bb636196f91ed59d7a49190e26b42c"
+            , "4ffae8c8c3bda724e6cc853513870137"
+            , "d41d8cd98f00b204e9800998ecf8427e"
+            , "d41d8cd98f00b204e9800998ecf8427e"
+            , "e258bcbf482c7a733c19b84046b8922a"
+            , "480dd940156cb01ed0f3d3228e46486e"
+            ]
 
 -- * Generators
 genCursorPosition :: Gen Int
