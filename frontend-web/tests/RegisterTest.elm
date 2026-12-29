@@ -2,10 +2,13 @@ module RegisterTest exposing (suite)
 
 import Api.Register as Register
 import Data.Completeness as Completeness
+import Data.Date as Date
+import Data.Decimal as Decimal
 import Data.Freshness as Freshness
 import Expect
 import Fuzz
 import Json.Decode as Decode
+import Json.Encode as Encode
 import Page.AccountRegister as Page
 import Test exposing (Test, describe, fuzz, test)
 
@@ -43,7 +46,133 @@ suite =
         , fuzz accountFuzzer
             "only the active request can replace the register"
             activeRequestWins
+        , test "a reload keeps an open entry that is older than the first page" <|
+            \_ -> staysOpenAfterReload "2025-01-01" |> Expect.equal (Ok True)
+        , test "a reload closes an open entry that the first page should hold" <|
+            \_ -> staysOpenAfterReload "2025-03-01" |> Expect.equal (Ok False)
+        , test "a reload does not swap an open older entry for a newer lookalike" <|
+            \_ ->
+                openAfterReload
+                    { before = [ ( "2025-02-01", "200" ), ( "2025-01-01", "100" ) ]
+                    , after = [ ( "2025-03-01", "300" ), ( "2025-02-01", "200" ) ]
+                    , nextCursor = Just "page-2"
+                    }
+                    |> Expect.equal (Ok (Just ( "2025-01-01", "100" )))
+        , test "a reload does not swap an open entry for the lookalike that pushed it off" <|
+            \_ ->
+                openAfterReload
+                    { before = [ ( "2025-02-01", "100" ) ]
+                    , after = [ ( "2025-03-01", "200" ) ]
+                    , nextCursor = Just "page-2"
+                    }
+                    |> Expect.equal (Ok (Just ( "2025-02-01", "100" )))
+        , test "an identical entry added later the same day does not take over the open one" <|
+            \_ ->
+                openAfterReload
+                    { before = [ ( "2025-01-01", "100" ) ]
+                    , after = [ ( "2025-01-01", "200" ), ( "2025-01-01", "100" ) ]
+                    , nextCursor = Nothing
+                    }
+                    |> Expect.equal (Ok (Just ( "2025-01-01", "100" )))
         ]
+
+
+{-| Opens the last `before` entry and reloads. Entries are dates and balances, and
+otherwise identical. The answer is whichever of them is open afterwards.
+-}
+openAfterReload :
+    { before : List ( String, String )
+    , after : List ( String, String )
+    , nextCursor : Maybe String
+    }
+    -> Result Decode.Error (Maybe ( String, String ))
+openAfterReload { before, after, nextCursor } =
+    let
+        decodeEntries =
+            List.map (\( date, balance ) -> rentOn date balance)
+                >> List.foldr (Result.map2 (::)) (Ok [])
+
+        reopened old new =
+            case List.reverse old of
+                [] ->
+                    Nothing
+
+                open :: _ ->
+                    let
+                        reloaded =
+                            Page.init
+                                |> loadFirstPage { sampleResponse | entries = old }
+                                |> Page.selectDetail open
+                                |> loadFirstPage
+                                    { sampleResponse | entries = new, nextCursor = nextCursor }
+                    in
+                    List.map2 Tuple.pair (before ++ after) (old ++ new)
+                        |> List.filter
+                            (\( _, entry ) -> Page.selectDetail entry reloaded == reloaded)
+                        |> List.head
+                        |> Maybe.map Tuple.first
+    in
+    Result.map2 reopened (decodeEntries before) (decodeEntries after)
+
+
+rentOn : String -> String -> Result Decode.Error Register.Entry
+rentOn date balance =
+    Result.map2
+        (\entry quantity ->
+            let
+                previous =
+                    entry.balance
+            in
+            { entry
+                | balance =
+                    { previous | raw = [ { commodity = "INR", quantity = quantity } ] }
+            }
+        )
+        (entryOn date "Rent")
+        (Decode.decodeString Decimal.decoder ("\"" ++ balance ++ "\""))
+
+
+{-| The reloaded first page covers February only, and more pages follow it.
+-}
+staysOpenAfterReload : String -> Result Decode.Error Bool
+staysOpenAfterReload openDate =
+    Result.map2
+        (\open page ->
+            let
+                reloaded =
+                    Page.init
+                        |> loadFirstPage { sampleResponse | entries = [ open ] }
+                        |> Page.selectDetail open
+                        |> loadFirstPage
+                            { sampleResponse | entries = [ page ], nextCursor = Just "page-2" }
+            in
+            reloaded /= Page.clearDetail reloaded
+        )
+        (entryOn openDate "Opened")
+        (entryOn "2025-02-01" "Listed")
+
+
+loadFirstPage : Register.Response -> Page.Model -> Page.Model
+loadFirstPage response model =
+    let
+        ( loading, request ) =
+            Page.beginLoading "Assets:Cash" model
+    in
+    Page.receive request (Ok response) loading
+
+
+entryOn : String -> String -> Result Decode.Error Register.Entry
+entryOn date description =
+    Decode.decodeString Register.decoder fixture
+        |> Result.andThen
+            (\response ->
+                Decode.decodeString Date.decoder ("\"" ++ date ++ "\"")
+                    |> Result.map2 (\entry day -> { entry | date = day, description = description })
+                        (response.entries
+                            |> List.head
+                            |> Result.fromMaybe (Decode.Failure "no entries" Encode.null)
+                        )
+            )
 
 
 accountFuzzer : Fuzz.Fuzzer (List String)

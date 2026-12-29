@@ -306,8 +306,9 @@ receive request result (Model data) =
         }
 
 
-{-| A reload brings back only the first page, oldest entries first. A later entry
-may well still exist, so it stays open as it was.
+{-| A reload brings back only the first page, newest entries first. An older entry
+may well still exist, so it stays open as it was, even if the page holds an entry on
+another day that looks like an edit of it: recurring payments all look alike.
 -}
 refreshedEntry : List Entry -> Response -> Entry -> Maybe Entry
 refreshedEntry before page entry =
@@ -317,8 +318,8 @@ refreshedEntry before page entry =
                 /= Nothing
                 && (page.entries
                         |> List.map (.date >> Date.toString)
-                        |> List.maximum
-                        |> Maybe.map (\latest -> Date.toString entry.date >= latest)
+                        |> List.minimum
+                        |> Maybe.map (\oldest -> Date.toString entry.date <= oldest)
                         |> Maybe.withDefault False
                    )
 
@@ -344,19 +345,16 @@ refreshedEntry before page entry =
                             |> String.join "\n"
                         ]
                 }
-                { before = before, after = page.entries }
+                -- Oldest first, so that an identical entry added later does not take the
+                -- place, and with it the balance, of the open one.
+                { before = List.reverse before, after = List.reverse page.entries }
                 entry
     in
-    case successor of
-        Just found ->
-            Just found
+    if beyondPage && Maybe.map .date successor /= Just entry.date then
+        Just entry
 
-        Nothing ->
-            if beyondPage then
-                Just entry
-
-            else
-                Nothing
+    else
+        successor
 
 
 currentFilters : ModelData -> Filters

@@ -550,7 +550,7 @@ GET /api/v1/ledgers/{id}/accounts/{account}/register?commodity=&from=&to=&limit=
 ```
 
 `account` is a URL-captured, percent-encoded account path. The register returns
-postings for the account and all its descendants.
+postings for the account and all its descendants, newest first.
 
 ### Transactions
 

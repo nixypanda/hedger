@@ -146,7 +146,7 @@ canonicalDay :: Maybe Day -> Text
 canonicalDay = maybe "" (Text.pack . show)
 
 registerOrdering :: Text
-registerOrdering = "account-register-date-and-source-position-asc-v1"
+registerOrdering = "account-register-date-and-source-position-desc-v1"
 
 -- Fingerprinting
 fingerprint :: Text -> Text
