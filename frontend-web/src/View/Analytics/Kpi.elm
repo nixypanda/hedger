@@ -12,6 +12,7 @@ import Element.Border as Border
 import Element.Font as Font
 import Lib.Number as Number
 import Ui.Chart.Sparkline as Sparkline
+import Ui.Chip as Chip
 import Ui.DesignTokens as Tokens
 import Ui.Icon as Icon exposing (Icon)
 import Ui.Surface as Surface
@@ -50,7 +51,13 @@ kpiCard theme config =
         , Element.el
             (Typography.headline ++ Typography.numeric)
             (Element.text (Formatting.formatDecimalDisplay config.commodity config.kpi.value))
-        , comparison theme config.commodity config.decreaseIsPositive config.kpi
+        , if List.isEmpty config.kpi.missingCommodities then
+            comparison theme config.commodity config.decreaseIsPositive config.kpi
+
+          else
+            Chip.statusBadge theme
+                Chip.StatusWarning
+                (partialLabel config.kpi.missingCommodities)
         ]
 
 
@@ -110,11 +117,29 @@ iconTile config =
         )
 
 
+partialLabel : List String -> String
+partialLabel missing =
+    case missing of
+        [ commodity ] ->
+            "Partial · no price for " ++ commodity
+
+        _ ->
+            "Partial · no price for "
+                ++ String.fromInt (List.length missing)
+                ++ " commodities"
+
+
 comparison : Theme -> String -> Bool -> Kpi -> Element msg
 comparison theme commodity decreaseIsPositive kpi =
     case kpi.absoluteChange of
         Nothing ->
-            Typography.mutedCaption theme "No previous period"
+            Typography.mutedCaption theme
+                (if List.length kpi.trend > 1 then
+                    "Previous period is partial"
+
+                 else
+                    "No previous period"
+                )
 
         Just change ->
             let

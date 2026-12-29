@@ -129,6 +129,7 @@ type alias Kpi =
     , absoluteChange : Maybe Decimal
     , percentageChange : Maybe Decimal
     , trend : List Decimal
+    , missingCommodities : List String
     }
 
 

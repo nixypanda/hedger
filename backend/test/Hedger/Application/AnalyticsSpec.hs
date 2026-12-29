@@ -3,8 +3,10 @@ module Hedger.Application.AnalyticsSpec (
 ) where
 
 import Control.Monad.IO.Class (liftIO)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as Text
+import Data.Text.IO qualified as Text
 import Hedgehog (Gen, Property, annotateShow, cover, evalEither, forAll, property, (===))
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
@@ -28,7 +30,8 @@ import Hedger.Application.Transactions (TransactionList (..), transactionList)
 import Hedger.Domain.Account (DisplayDepth (..))
 import Hedger.Domain.NetWorth (TimelinePoint (..))
 import Hedger.Domain.Period (atIndex, lastMaybe)
-import Hedger.TestHelpers (configuration, fixedToday, loadedStore)
+import Hedger.Infrastructure.SnapshotStore (newSnapshotStore, reloadSnapshot)
+import Hedger.TestHelpers (configuration, fixedToday, loadedStore, withTemporaryJournal)
 
 analyticsSpec :: TestTree
 analyticsSpec =
@@ -40,6 +43,7 @@ analyticsSpec =
                 (queriesAgreeAcrossScreens environment)
             , testCase "a query that matches nothing has no periods" (nothingPosted environment)
             , testCase "the cards show the selected period" (cardsShowSelection environment)
+            , testCase "a card names what it leaves out" cardsNameMissing
             ]
   where
     environmentFor store =
@@ -99,6 +103,46 @@ cardsShowSelection getEnvironment = do
         , selected.liabilitiesKpi.value
         )
     assertBool "the two differ" (selected.netWorthKpi.value /= latest.netWorthKpi.value)
+
+cardsNameMissing :: Assertion
+cardsNameMissing =
+    withTemporaryJournal $ \path -> do
+        Text.writeFile (Text.unpack path) unpricedLater
+        store <- newSnapshotStore path
+        _ <- reloadSnapshot store
+        let environment =
+                Env
+                    { config = configuration
+                    , snapshotStore = store
+                    , ledgerId = "default"
+                    , today = fixedToday
+                    }
+            cardsIn period =
+                requireRight
+                    =<< runAppM environment (netWorth (analyticsRequest Nothing Monthly period))
+        latest <- cardsIn Nothing
+        complete <- cardsIn (Just "2025-02")
+        assertEqual "net worth" (Set.singleton "ACME") latest.netWorthKpi.missing
+        assertEqual "assets" (Set.singleton "ACME") latest.assetsKpi.missing
+        assertEqual "liabilities" Set.empty latest.liabilitiesKpi.missing
+        assertEqual "partial sum" 150 latest.assetsKpi.value
+        assertEqual "no change from a partial sum" Nothing latest.assetsKpi.absoluteChange
+        assertEqual "earlier period" Set.empty complete.assetsKpi.missing
+        assertEqual "earlier change" (Just 50) complete.assetsKpi.absoluteChange
+
+unpricedLater :: Text
+unpricedLater =
+    Text.unlines
+        [ "2025-01-01 open"
+        , "    assets:bank   100 INR"
+        , "    equity:opening"
+        , "2025-02-01 pay"
+        , "    assets:bank   50 INR"
+        , "    income:job"
+        , "2025-03-01 gift"
+        , "    assets:investments   10 ACME"
+        , "    equity:gift"
+        ]
 
 requireRight :: (Show problem) => Either problem value -> IO value
 requireRight = either (assertFailure . show) pure

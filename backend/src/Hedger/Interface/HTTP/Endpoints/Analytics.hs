@@ -68,6 +68,7 @@ data KpiDto = KpiDto
     , absoluteChange :: Maybe Text
     , percentageChange :: Maybe Text
     , trend :: [Text]
+    , missingCommodities :: [Text]
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass (ToJSON)
@@ -342,6 +343,7 @@ toKpi money value =
         , absoluteChange = money <$> value.absoluteChange
         , percentageChange = decimalText <$> value.percentageChange
         , trend = money <$> value.trend
+        , missingCommodities = Set.toAscList value.missing
         }
 
 toTimeline :: Money -> Analytics.TimelinePoint -> TimelinePointDto
