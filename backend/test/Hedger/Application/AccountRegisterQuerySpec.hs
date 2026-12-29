@@ -48,6 +48,7 @@ accountRegisterQuerySpec =
             "a dated register is the matching part of the full register, balances included"
             datedRegisterIsPartOfFull
         , testProperty "paging a dated register changes nothing" pagingIsTransparent
+        , testCase "lists the newest entry first, each with its balance at the time" newestFirst
         , testCase "displays a foreign holding at the price of the day" displaysValuedBalance
         ]
 
@@ -79,6 +80,31 @@ pagingIsTransparent =
         whole <- evalEither (register snapshot range maximumPageLimit Nothing)
         paged <- evalEither (allPages snapshot range limit Nothing)
         paged === rows whole
+
+newestFirst :: Assertion
+newestFirst =
+    assertEqual "days and balances" (Right expected) $
+        fmap
+            (fmap (\row -> (row.rowDay, row.rowRaw.balance)) . rows)
+            (register (typedSnapshot entries) allDates maximumPageLimit Nothing)
+  where
+    expected =
+        [ (later, [(displayCommodity, 17)])
+        , (later, [(displayCommodity, 15)])
+        , (earlier, [(displayCommodity, 10)])
+        ]
+    entries = [deposit earlier 10, deposit later 5, deposit later 2]
+    earlier = fromGregorian 2024 1 5
+    later = fromGregorian 2024 1 6
+    deposit entryDay entryQuantity =
+        LedgerEntry
+            { entryDay
+            , entryPostingDay = Nothing
+            , entryTo = registeredAccount
+            , entryFrom = equityAccount
+            , entryQuantity
+            , entryCommodity = displayCommodity
+            }
 
 displaysValuedBalance :: Assertion
 displaysValuedBalance =

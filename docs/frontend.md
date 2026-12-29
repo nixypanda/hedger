@@ -303,7 +303,7 @@ Account-level ledger. Fetches `GET /api/v1/ledgers/{id}/accounts/{name}/register
 
 - Date-range filtering (from/to).
 - Cursor-based pagination with Load More.
-- Month-grouped entries with running balances. Entries after `metadata.asOf` are
+- Month-grouped entries, newest first, with running balances. Entries after `metadata.asOf` are
   marked "Upcoming".
 - Transaction detail expansion, wide and narrow layouts.
 

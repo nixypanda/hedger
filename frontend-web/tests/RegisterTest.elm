@@ -2,10 +2,12 @@ module RegisterTest exposing (suite)
 
 import Api.Register as Register
 import Data.Completeness as Completeness
+import Data.Date as Date
 import Data.Freshness as Freshness
 import Expect
 import Fuzz
 import Json.Decode as Decode
+import Json.Encode as Encode
 import Page.AccountRegister as Page
 import Test exposing (Test, describe, fuzz, test)
 
@@ -43,7 +45,54 @@ suite =
         , fuzz accountFuzzer
             "only the active request can replace the register"
             activeRequestWins
+        , test "a reload keeps an open entry that is older than the first page" <|
+            \_ -> staysOpenAfterReload "2025-01-01" |> Expect.equal (Ok True)
+        , test "a reload closes an open entry that the first page should hold" <|
+            \_ -> staysOpenAfterReload "2025-03-01" |> Expect.equal (Ok False)
         ]
+
+
+{-| The reloaded first page covers February only, and more pages follow it.
+-}
+staysOpenAfterReload : String -> Result Decode.Error Bool
+staysOpenAfterReload openDate =
+    Result.map2
+        (\open page ->
+            let
+                reloaded =
+                    Page.init
+                        |> loadFirstPage { sampleResponse | entries = [ open ] }
+                        |> Page.selectDetail open
+                        |> loadFirstPage
+                            { sampleResponse | entries = [ page ], nextCursor = Just "page-2" }
+            in
+            reloaded /= Page.clearDetail reloaded
+        )
+        (entryOn openDate "Opened")
+        (entryOn "2025-02-01" "Listed")
+
+
+loadFirstPage : Register.Response -> Page.Model -> Page.Model
+loadFirstPage response model =
+    let
+        ( loading, request ) =
+            Page.beginLoading "Assets:Cash" model
+    in
+    Page.receive request (Ok response) loading
+
+
+entryOn : String -> String -> Result Decode.Error Register.Entry
+entryOn date description =
+    Decode.decodeString Register.decoder fixture
+        |> Result.andThen
+            (\response ->
+                Decode.decodeString Date.decoder ("\"" ++ date ++ "\"")
+                    |> Result.map2 (\entry day -> { entry | date = day, description = description })
+                        (response.entries
+                            |> List.head
+                            |> Result.fromMaybe (Decode.Failure "no entries" Encode.null)
+                        )
+            )
 
 
 accountFuzzer : Fuzz.Fuzzer (List String)

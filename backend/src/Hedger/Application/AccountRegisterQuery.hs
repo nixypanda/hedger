@@ -59,7 +59,7 @@ registerPage snapshot resolvedCommodity request = do
                 (valuedReportSpec resolvedCommodity reportSpec)
                 snapshot.journal
                 accountQuery
-    paired <- pairReports accountQuery (reverse rawReport) (reverse valuedReport)
+    paired <- pairReports accountQuery rawReport valuedReport
     if offset > length paired
         then Left (InvalidCursor "The cursor position is no longer valid.")
         else do

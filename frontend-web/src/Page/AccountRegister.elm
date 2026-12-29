@@ -306,7 +306,7 @@ receive request result (Model data) =
         }
 
 
-{-| A reload brings back only the first page, oldest entries first. A later entry
+{-| A reload brings back only the first page, newest entries first. An older entry
 may well still exist, so it stays open as it was.
 -}
 refreshedEntry : List Entry -> Response -> Entry -> Maybe Entry
@@ -317,8 +317,8 @@ refreshedEntry before page entry =
                 /= Nothing
                 && (page.entries
                         |> List.map (.date >> Date.toString)
-                        |> List.maximum
-                        |> Maybe.map (\latest -> Date.toString entry.date >= latest)
+                        |> List.minimum
+                        |> Maybe.map (\oldest -> Date.toString entry.date <= oldest)
                         |> Maybe.withDefault False
                    )
 
