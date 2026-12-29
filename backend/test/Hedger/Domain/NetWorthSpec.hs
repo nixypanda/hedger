@@ -96,8 +96,9 @@ postingMovesNetWorth =
         cadence <- forAll genCadence
         let added = template{entryTo = account, entryFrom = equityAccount}
             netWorthOf ledger =
-                (netWorthFigures (typedSnapshot ledger) cadence Depth1).currentNetWorth
-        netWorthOf (added : entries) === fmap (+ added.entryQuantity) (netWorthOf entries)
+                maybe 0 (.net) . lastMaybe $
+                    (netWorthFigures (typedSnapshot ledger) cadence Depth1).timeline
+        netWorthOf (added : entries) === netWorthOf entries + added.entryQuantity
 
 breakdownsMatchTimeline :: Property
 breakdownsMatchTimeline =

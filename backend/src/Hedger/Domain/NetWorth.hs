@@ -11,6 +11,7 @@ module Hedger.Domain.NetWorth (
 
 import Data.Decimal (Decimal)
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Set (Set)
@@ -43,7 +44,6 @@ import Hedger.Domain.Internal.Worth (
 import Hedger.Domain.Period (
     Cadence,
     ReportPeriod,
-    lastMaybe,
     reportPeriodEnd,
     reportPeriodKey,
     reportPeriodStart,
@@ -51,10 +51,8 @@ import Hedger.Domain.Period (
 import Hedger.Domain.Snapshot (Snapshot, postedThrough, throughDay)
 import Hedger.Domain.Valuation (
     Conversion (..),
-    complete,
     conversionMissing,
     conversionValue,
-    requireComplete,
  )
 
 data PerformancePoint = PerformancePoint
@@ -70,9 +68,9 @@ data NetWorthFigures = NetWorthFigures
     , performance :: [PerformancePoint]
     , incompletePeriods :: Int
     , selectedKey :: Maybe Text
-    , currentAssets :: Maybe Decimal
-    , currentLiabilities :: Maybe Decimal
-    , currentNetWorth :: Maybe Decimal
+    , assetsMissing :: Map Text (Set Text)
+    -- ^ By period, the commodities that its asset total leaves out.
+    , liabilitiesMissing :: Map Text (Set Text)
     , assetsBreakdownPeriod :: Text
     , assetsBreakdownItems :: [BreakdownItem]
     , liabilitiesBreakdownPeriod :: Text
@@ -107,15 +105,13 @@ computeNetWorth
             , incompletePeriods =
                 length (filter (not . Set.null . conversionMissing) performanceResults)
             , selectedKey = reportPeriodKey <$> selectedPeriod positiveReq dataPeriods
-            , currentAssets = conversionValue assetsCurrent
-            , currentLiabilities = conversionValue liabilitiesCurrent
-            , currentNetWorth =
-                (-) <$> conversionValue assetsCurrent <*> conversionValue liabilitiesCurrent
+            , assetsMissing = missingByPeriod assetTotals
+            , liabilitiesMissing = missingByPeriod liabilityTotals
             , assetsBreakdownPeriod = fst assetsBreakdown
             , assetsBreakdownItems = snd assetsBreakdown
             , liabilitiesBreakdownPeriod = fst liabilitiesBreakdown
             , liabilitiesBreakdownItems = snd liabilitiesBreakdown
-            , missing = historyMissing <> performanceMissing <> currentMissing
+            , missing = historyMissing <> performanceMissing
             }
       where
         posted = postedThrough asOfDay matched
@@ -158,17 +154,8 @@ computeNetWorth
             ]
         performanceMissing = Set.unions (fmap conversionMissing performanceResults)
         historyMissing = reportMissing commodity assetSide <> reportMissing commodity liabilitySide
-        assetsCurrent = strictLatest assetTotals
-        liabilitiesCurrent = strictLatest liabilityTotals
-        currentMissing = conversionMissing assetsCurrent <> conversionMissing liabilitiesCurrent
-
-{- | The last period contains the as-of day and the report journal holds nothing after
-it, so the final column is already the current balance. What separates it from a
-KPI is only the completeness rule: a KPI is withheld unless every commodity
-converted, whereas the timeline reports a partial sum alongside its missing set.
--}
-strictLatest :: [Conversion Decimal] -> Conversion Decimal
-strictLatest = maybe (complete 0) requireComplete . lastMaybe
+        missingByPeriod totals =
+            Map.fromList (zip (fmap reportPeriodKey reportPeriods) (fmap conversionMissing totals))
 
 netWorthPointFrom ::
     ReportPeriod ->

@@ -34,6 +34,8 @@ import Control.Monad.Reader (asks)
 import Data.Decimal (Decimal)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NonEmpty
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -82,7 +84,7 @@ import Hedger.Domain.NetWorth (
     TimelinePoint (..),
     computeNetWorth,
  )
-import Hedger.Domain.Period (atIndex, epoch, lastMaybe, monthOfYearValue, reportPeriodKey)
+import Hedger.Domain.Period (atIndex, epoch, monthOfYearValue, reportPeriodKey)
 import Hedger.Domain.Snapshot (Snapshot (..), accountTypeOf, withGainAccounts)
 import Hedger.Domain.Valuation (ConversionWarning (..))
 
@@ -111,6 +113,8 @@ data Kpi = Kpi
     , absoluteChange :: Maybe Decimal
     , percentageChange :: Maybe Decimal
     , trend :: [Decimal]
+    , missing :: Set Text
+    -- ^ The commodities that the value leaves out.
     }
 
 data CategoryBreakdown = CategoryBreakdown
@@ -211,19 +215,17 @@ netWorth request = do
                 request.negativeDepth
         points = figures.timeline
         negligible = negligibleIn snapshot commodity
-        showsLatest = figures.selectedKey == fmap (.period) (lastMaybe points)
-        kpi select current =
-            (if showsLatest then (`useCurrent` current) else id)
-                (kpiFor negligible figures.selectedKey select points)
+        kpi = kpiFor negligible figures.selectedKey points
     pure
         NetWorthReport
             { metadata = responseMetadata
             , displayCommodity = commodity
             , negligible
             , granularity = request.granularity
-            , netWorthKpi = kpi (.net) figures.currentNetWorth
-            , assetsKpi = kpi (.positive) figures.currentAssets
-            , liabilitiesKpi = kpi (.negative) figures.currentLiabilities
+            , netWorthKpi =
+                kpi (.net) (Map.unionWith (<>) figures.assetsMissing figures.liabilitiesMissing)
+            , assetsKpi = kpi (.positive) figures.assetsMissing
+            , liabilitiesKpi = kpi (.negative) figures.liabilitiesMissing
             , timeline = points
             , assetsBreakdown =
                 categoryBreakdown figures.assetsBreakdownPeriod figures.assetsBreakdownItems
@@ -336,14 +338,24 @@ parseTransactions context requested = do
         )
 
 -- * Read-model shaping (presentation, not calculation)
-kpiFor :: Decimal -> Maybe Text -> (TimelinePoint -> Decimal) -> [TimelinePoint] -> Kpi
-kpiFor negligible selectedKey select points =
+kpiFor ::
+    Decimal ->
+    Maybe Text ->
+    [TimelinePoint] ->
+    (TimelinePoint -> Decimal) ->
+    Map Text (Set Text) ->
+    Kpi
+kpiFor negligible selectedKey points select missingByPeriod =
     let selectedIndex =
             fromMaybe
                 (max 0 (length points - 1))
                 (selectedKey >>= (\key -> List.findIndex ((== key) . (.period)) points))
         selected = fromMaybe zeroTimeline (atIndex selectedIndex points)
-        previous = atIndex (selectedIndex - 1) points
+        missingIn point = Map.findWithDefault Set.empty point.period missingByPeriod
+        -- A change against or from a partial sum could be nothing but the missing part.
+        previous = do
+            point <- atIndex (selectedIndex - 1) points
+            if all (Set.null . missingIn) [selected, point] then Just point else Nothing
         currentValue = select selected
         change = fmap (\prior -> currentValue - select prior) previous
         percentage = previous >>= (percentageFrom negligible currentValue . select)
@@ -354,19 +366,8 @@ kpiFor negligible selectedKey select points =
             , absoluteChange = change
             , percentageChange = percentage
             , trend = trendValues
+            , missing = missingIn selected
             }
-
-useCurrent :: Kpi -> Maybe Decimal -> Kpi
-useCurrent fallback current =
-    case current of
-        Nothing -> fallback
-        Just amount ->
-            Kpi
-                { value = amount
-                , absoluteChange = fallback.absoluteChange
-                , percentageChange = fallback.percentageChange
-                , trend = fallback.trend
-                }
 
 percentageFrom :: Decimal -> Decimal -> Decimal -> Maybe Decimal
 percentageFrom negligible current previous

@@ -585,9 +585,8 @@ netWorthWeight snapshot =
             + sum (performanceWeight <$> figures.performance)
             + figures.incompletePeriods
             + maybe 0 Text.length figures.selectedKey
-            + decimalWeight figures.currentAssets
-            + decimalWeight figures.currentLiabilities
-            + decimalWeight figures.currentNetWorth
+            + sum (Set.size <$> figures.assetsMissing)
+            + sum (Set.size <$> figures.liabilitiesMissing)
             + Text.length figures.assetsBreakdownPeriod
             + Text.length figures.liabilitiesBreakdownPeriod
             + Set.size figures.missing

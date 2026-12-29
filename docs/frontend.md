@@ -247,7 +247,9 @@ Default dashboard. Fetches `POST /api/v1/ledgers/{id}/net-worth/query`.
 
 - Net Worth, Assets, and Liabilities KPI cards with absolute/percentage changes
   and sparkline trends. They show the selected period, named in the card when it is not
-  the latest, and its change from the period before.
+  the latest, and its change from the period before. A card whose total leaves out
+  unpriced commodities is marked partial, and a change is shown only between complete
+  totals.
 - Performance chart (Net Investment vs Net Worth over time).
 - Monthly/yearly granularity toggle. A year is the ledger's fiscal year, which
   starts at its timeline point's `startDate`.

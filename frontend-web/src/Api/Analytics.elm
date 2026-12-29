@@ -188,6 +188,7 @@ kpiDecoder =
         |> required "absoluteChange" (Decode.nullable Decimal.decoder)
         |> required "percentageChange" (Decode.nullable Decimal.decoder)
         |> required "trend" (Decode.list Decimal.decoder)
+        |> required "missingCommodities" (Decode.list Decode.string)
 
 
 timelineDecoder : Decoder TimelinePoint
