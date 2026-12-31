@@ -66,6 +66,7 @@ backend/src/Hedger/
         Investments.hs
         System.hs
         Transactions.hs
+      Static.hs              # frontend files, runtime config, cleanup worker
   Infrastructure/
     JournalIncludes.hs       # include targets, readable without a full parse
     JournalWatcher.hs        # fsnotify-based automatic reload
@@ -162,6 +163,9 @@ investments:
 | Field | YAML path | Default |
 |-------|-----------|---------|
 | Journal path | `ledgers[].journalPath` | required |
+| Frontend root | `frontend.root` | required when `frontend` is present; absent means API-only unless `--frontend-root` is given |
+| Service worker | `frontend.serviceWorker` | `true` |
+| Allowed hosts | `frontend.allowedHosts` | `[]` |
 | Listen address | `server.listenAddress` | `127.0.0.1` |
 | Listen port | `server.port` | `8080` |
 | Display commodity | `configPath` file's `display.commodity` | `INR` |
@@ -215,9 +219,36 @@ warning says so. It does not make `@` a cost, as a mapped or `Gain` account does
 - Ledger IDs must be unique, lowercase URL-safe names. `defaultLedger` is
   optional; when present, it must name one of them. Without it, the root page
   asks the visitor to choose a ledger.
-- Listen address and display commodity must be non-blank, whitespace-free
-  tokens.
-- Port must be 1..65535.
+- Listen address must be a non-empty, whitespace-free hostname (per the
+  allowedHosts hostname rules), IPv4 dotted decimal, bare IPv6 literal (for
+  example `::1` or `::`), or the wildcard `*`. Bracketed IPv6 (`[::1]`), other
+  wildcard forms (`*4`, `*6`), leading zeros in IPv4 octets, and malformed
+  values are rejected.
+- Port must be 1..65535; ports reject ASCII non-digits and leading zeros.
+- `frontend` is catalog-only; ledger settings files reject it. It has an
+  optional `serviceWorker` and `allowedHosts`, and a required `root` when the
+  object is present. A missing `frontend` object means API-only mode unless
+  `--frontend-root` is supplied.
+- `frontend.root` and `--frontend-root` must be non-blank, control-character-free
+  absolute paths. `--frontend-root` overrides the catalog root while preserving
+  the other frontend settings; in an API-only catalog it enables the frontend
+  with the default `serviceWorker: true` and `allowedHosts: []`. When
+  `serviceWorker` is `false`, `<root>/sw-cleanup.js` must exist; a missing
+  cleanup worker is a configuration/startup error.
+- `frontend.allowedHosts` defaults to `[]` (accept any Host). Entries are
+  ASCII hostnames/dotted IPv4 labels (nonempty labels of 1–63 characters, no
+  leading/trailing hyphens, no empty labels, total length at most 253) or
+  bracketed IPv6 literals, optionally with a `:port` between 1 and 65535.
+  Leading zeros are rejected in ports and in IPv4 octets (a single `0` octet
+  is allowed); port `0` is invalid. Bracketed IPv6 accepts full and compressed
+  forms and an embedded IPv4 tail in the last group (counting as two groups);
+  a single `::` must compress at least one group, multiple `::`, dots in
+  non-last groups, and invalid compression are rejected. Entries must not
+  contain whitespace, control characters, non-ASCII characters, or URL
+  delimiters (`/`, `?`, `#`, `@`); unbracketed IPv6 and malformed brackets are
+  rejected. Matching is case-insensitive. An entry with a port requires the
+  request Host to carry the same port; an entry without a port ignores the
+  request port.
 - Fiscal-year start month must be 1..12.
 - An empty `gainAccounts` list explicitly gives an asset account no gain
   accounts. Because the most specific asset-account mapping wins, this can opt a
@@ -233,6 +264,70 @@ warning says so. It does not make `@` a cost, as a mapped or `Gain` account does
 - `targetPercent` is optional. When any targets are configured, each must be
   between 0 and 100 and they must total 100. When several mappings share an
   asset class, their targets are added up.
+
+### Frontend serving
+
+The version-3 catalog may include a `frontend` object alongside `version`,
+`server`, `defaultLedger`, and `ledgers`:
+
+```yaml
+frontend:
+  root: "/srv/hedger/frontend"
+  serviceWorker: true
+  allowedHosts: ["ledger.example.net", "ledger.example.net:8443"]
+```
+
+When `frontend` is absent and `--frontend-root` is not passed, the server is
+API-only: `/api/v1/*` works, and every other path returns plain-text `404 Not
+found.` (HEAD has an empty body). `--frontend-root PATH` enables frontend
+serving or replaces the catalog root.
+
+The static frontend handler is reached only for non-API paths, after `/api` and
+`/api/*` route ownership is decided:
+
+- Only `GET` and `HEAD` are served; other methods receive `405` with
+  `Allow: GET, HEAD`. Static errors are plain text and never use the API error
+  envelope.
+- Unsafe or malformed paths (traversal, `.` segments, encoded separators or
+  traversal, backslashes, NUL/control characters, double leading slashes, or
+  paths escaping the root through symlinks) receive `400` or `404` and never
+  fall back to the SPA shell.
+- Directories and missing files return `404`; there are no directory listings.
+  An HTML navigation request to a directory path falls back to the shell only
+  through the SPA rule below, while asset-looking directories return `404`.
+- SPA fallback to `index.html` happens only for `GET`/`HEAD` requests that
+  explicitly accept HTML (`text/html` or `application/xhtml+xml` with a
+  non-zero quality) on a non-API, non-asset path. Missing asset paths and
+  non-HTML requests return `404`.
+- `/` and `/index.html` serve the shell. `/hedger-config.js` is generated at
+  runtime as `window.__HEDGER_CONFIG__ = {"serviceWorker": <bool>};`. `/sw.js`
+  serves built `sw.js` when `serviceWorker` is `true`; when `false` it serves
+  `<root>/sw-cleanup.js` (which deletes `hedger-*` caches, claims clients, and
+  unregisters itself). A missing `<root>/sw-cleanup.js` in that mode is a
+  configuration/startup error.
+- Successful static responses (`200`, `206`, `304`) carry `X-Hedger-App: 1`.
+  Hashed files under `/assets/` (a `-<hash>` suffix before the extension)
+  receive `Cache-Control: public, max-age=31536000, immutable`; `index.html`,
+  `/`, `/sw.js`, `/hedger-config.js`, and all other static files receive
+  `Cache-Control: no-cache`.
+
+Host validation runs before both API and static routing whenever
+`frontend.allowedHosts` is non-empty. A missing, malformed, duplicate, or
+disallowed Host receives `403` on every route. API requests (`/api` and
+`/api/*`) receive the JSON error envelope with `error.code = "host_not_allowed"`,
+message `The request host is not allowed.`, and the request ID. Static requests
+receive plain `text/plain; charset=utf-8` (`Host is not allowed.`, or an empty
+body for HEAD). Both still carry the request's `X-Request-ID` header. Hostnames
+and bracketed IPv6 literals are matched case-insensitively; the request port is
+compared only when the matching allowlist entry includes one.
+
+SSE (`GET /api/v1/ledgers/{id}/events`) is streamed directly from the API
+handler with a heartbeat every 15 seconds. Event IDs encode the ledger state;
+a reconnecting request carrying `Last-Event-ID` receives the current state only
+when it differs. Reverse proxies must preserve `Last-Event-ID`, disable response
+buffering/compression for the stream, and use a read timeout above 15 seconds.
+On graceful shutdown the server keeps existing streams open for up to 10
+seconds, then closes them so clients reconnect.
 
 ## Domain modules
 
@@ -607,13 +702,14 @@ figures of the investment model above. The last child can have `account` and `as
 GET /api/v1/ledgers/{id}/events -> text/event-stream
 ```
 
-A Server-Sent Events stream. It emits a `revision` event after a successful
-reload, a `state` event when a load fails, and a heartbeat comment every 15
-seconds otherwise. Every event has an ID that depends only on the ledger's state,
-so it survives a server restart. A new connection receives the current ID without
-an event; one that sends a different `Last-Event-ID` receives the current state as
-an event. See
-[architecture.md](architecture.md) for the client side.
+A Server-Sent Events stream (`text/event-stream`). It emits a `revision` event
+after a successful reload, a `state` event when a load fails, and a heartbeat
+comment every 15 seconds otherwise. Every event has an ID that depends only on
+the ledger's state, so it survives a server restart. A new connection receives
+the current ID without an event; one that sends a different `Last-Event-ID`
+receives the current state as an event. Graceful shutdown allows up to 10
+seconds for streams before closing them. See [architecture.md](architecture.md)
+for the client side and [deployment.md](deployment.md) for proxy settings.
 
 ## Error shape
 

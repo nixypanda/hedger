@@ -116,7 +116,7 @@ commit the result. `just check-backend` verifies the file is current.
 
 ```console
 just build-frontend          # vite production build
-just test-frontend           # elm-test
+just test-frontend           # elm-test + Node runtime-config/service-worker tests
 just format-frontend         # elm-format in place
 just check-frontend          # UI boundary, format, line length, elm-review, build, tests
 ```
@@ -126,7 +126,8 @@ Or directly:
 ```console
 cd frontend-web && npm run dev      # Vite dev server
 cd frontend-web && npm run build    # production build
-cd frontend-web && npm test         # elm-test
+cd frontend-web && npm test         # elm-test + Node runtime-config/service-worker tests
+cd frontend-web && npm run test:sw  # Node runtime-config/service-worker tests only
 cd frontend-web && npm run review   # elm-review
 cd frontend-web && npm run format   # elm-format
 ```
@@ -136,15 +137,19 @@ cd frontend-web && npm run format   # elm-format
 ```console
 just format        # format all Haskell, Elm, and Nix sources
 just check         # backend checks + frontend checks
+just check-nix     # evaluate the NixOS module checks
 ```
 
 `just check` is the repository-mandated gate before handing work back. During
-iteration, prefer the narrower `just check-backend`, `just check-frontend`, or
-an even more specific recipe.
+iteration, prefer the narrower `just check-backend`, `just check-frontend`,
+`just check-nix`, or an even more specific recipe.
 
-`nix flake check` runs the same checks in clean Nix derivations. Because every
-source edit changes their input hash, it is not incremental; reserve it for
-final Nix/CI verification, especially when Nix configuration changed.
+`nix flake check` runs the same checks in clean Nix derivations, including the
+NixOS module evaluation check under `checks.<system>.nixos-modules`. Because
+every source edit changes their input hash, it is not incremental; reserve it
+for final Nix/CI verification, especially when Nix configuration changed. Use
+`just check-nix` or `nix build path:.#checks.$(nix eval --raw --impure --expr
+builtins.currentSystem).nixos-modules` for a lightweight targeted run.
 
 Backend line length is 100 characters (`just check-backend-line-length`); frontend
 Elm source is also checked at 100 characters, with `Main.elm` and

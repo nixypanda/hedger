@@ -3,7 +3,9 @@
 ## System overview
 
 Hedger is a monorepo with a Haskell backend, an Elm web frontend, and Nix-based
-build and deployment. The backend is a read-only replica of an hledger journal.
+build and deployment. The backend is a read-only replica of an hledger journal,
+serves JSON under `/api/v1`, and in production serves the built frontend on the
+same port.
 
 ```text
 Elm frontend-web (PWA)
@@ -15,7 +17,7 @@ Haskell backend (Servant + Warp)
   <- fsnotify file watcher and SIGHUP
 
 Nix flake: dev shell, packages, NixOS module
-nginx reverse proxy (production)
+optional edge reverse proxy (production)
 ```
 
 There is no database. Journal files are the sole source of truth. The backend
@@ -200,7 +202,9 @@ See [backend.md](backend.md) for route details.
 ## Deployment
 
 Production uses a NixOS module (`deploy/module.nix`) that runs the backend as a
-dedicated unprivileged user per instance, serves the Elm frontend through nginx
-with SPA fallback, reverse proxies `/api/` to the backend, applies immutable
-caching to hashed static assets, and supports ACME TLS. See
-[deployment.md](deployment.md).
+dedicated unprivileged user per instance. `hedger-server` serves both the Elm
+frontend and `/api/` on one loopback port, performs optional Host validation,
+and applies the static/SPA caching and PWA headers; an edge proxy forwards all
+paths unchanged to that port for TLS, authentication, and access control. An
+optional `deploy/nginx.nix` compatibility module can still manage an nginx
+virtual host for legacy deployments. See [deployment.md](deployment.md).
