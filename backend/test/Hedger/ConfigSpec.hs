@@ -2,7 +2,7 @@ module Hedger.ConfigSpec (
     configSpec,
 ) where
 
-import Control.Exception (finally)
+import Control.Exception (IOException, finally, try)
 import Control.Monad (void)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
@@ -17,9 +17,14 @@ import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
 import System.Directory (
     createDirectory,
+    createFileLink,
+    emptyPermissions,
     getTemporaryDirectory,
     removeDirectoryRecursive,
     removeFile,
+    setOwnerReadable,
+    setOwnerWritable,
+    setPermissions,
  )
 import System.FilePath ((</>))
 import System.IO (hClose, openTempFile)
@@ -30,13 +35,17 @@ import Test.Tasty.Hedgehog (testProperty)
 import Hedger.Config (
     Catalog (..),
     Config (..),
+    FrontendConfig (..),
     LedgerConfig (..),
     LedgerId,
     decodeCatalogFileConfig,
     ledgerIdText,
     loadCatalogFile,
+    loadCatalogFileWithFrontendRoot,
     mkConfig,
     mkLedgerId,
+    parseAndLoadCatalog,
+    parseCatalogOptions,
     parseConfig,
     portValue,
  )
@@ -92,6 +101,36 @@ configSpec =
             rejectsUnknownLedgerSettingsKey
         , testProperty "names any unknown catalog key, wherever it appears" rejectsUnknownCatalogKey
         , testCase "rejects out-of-range port and fiscal month" rejectsOutOfRangePortAndFiscalMonth
+        , testCase "loads frontend configuration with defaults" loadsFrontendDefaults
+        , testCase "loads explicit frontend configuration" loadsFrontendSettings
+        , testCase "omits frontend configuration in API-only mode" omitsFrontend
+        , testCase "applies the frontend CLI root override" appliesFrontendOverride
+        , testCase "parses the frontend root CLI option" parsesFrontendOption
+        , testCase "rejects frontend settings in ledger settings" rejectsFrontendInLedgerSettings
+        , testCase
+            "rejects frontend settings in catalog ledger entries"
+            rejectsFrontendInCatalogLedger
+        , testCase
+            "rejects frontend settings in version-1 settings"
+            rejectsFrontendInVersionOneSettings
+        , testCase "rejects relative or blank frontend roots" rejectsInvalidFrontendRoots
+        , testCase "rejects control characters in frontend roots" rejectsControlCharsInRoot
+        , testCase "loads block-style allowed hosts" loadsBlockStyleAllowedHosts
+        , testCase "rejects a table of malformed allowed hosts" rejectsMalformedAllowedHosts
+        , testCase "rejects invalid allowed host entries" rejectsInvalidAllowedHosts
+        , testCase "loads catalog CLI glue with frontend override" loadsCatalogCliGlue
+        , testCase
+            "rejects leading zeros and invalid IPv6 allowed hosts"
+            rejectsLeadingZerosAndInvalidIpv6
+        , testCase
+            "rejects bracketed and unsupported listen addresses"
+            rejectsInvalidListenAddresses
+        , testCase "accepts bare IPv6 and wildcard listen addresses" acceptsBareListenAddresses
+        , testCase
+            "rejects a missing cleanup worker when serviceWorker is false"
+            rejectsMissingCleanupWorker
+        , testCase "rejects an escaping cleanup worker symlink" rejectsEscapingCleanupWorker
+        , testCase "rejects unknown frontend settings" rejectsUnknownFrontendKey
         ]
 
 requiresJournalPath :: IO ()
@@ -436,7 +475,17 @@ genWithUnknownKey document = do
          in ':' `ByteString.elem` content && not ("-" `ByteString.isPrefixOf` content)
 
 completeCatalog :: ByteString
-completeCatalog = catalogDocument <> ByteString.unlines ["server:", "  port: 9000"]
+completeCatalog =
+    catalogDocument
+        <> ByteString.unlines
+            [ "server:"
+            , "  port: 9000"
+            , "frontend:"
+            , "  root: \"/srv/hedger-frontend\""
+            , "  serviceWorker: true"
+            , "  allowedHosts:"
+            , "    - hedger.local"
+            ]
 
 completeSettings :: ByteString
 completeSettings =
@@ -794,3 +843,500 @@ mixedLedgerDocument =
         , "    display:"
         , "      commodity: USD"
         ]
+
+writeCatalogLedgerFiles :: FilePath -> IO ()
+writeCatalogLedgerFiles directory = do
+    ByteString.writeFile (directory </> "personal.settings.yaml") personalSettings
+    ByteString.writeFile (directory </> "business.settings.yaml") businessSettings
+
+writeCleanupWorker :: FilePath -> IO ()
+writeCleanupWorker directory =
+    ByteString.writeFile
+        (directory </> "sw-cleanup.js")
+        "self.addEventListener('install', () => {});\n"
+
+frontendBlock :: FilePath -> [ByteString] -> ByteString
+frontendBlock directory extraSettings =
+    ByteString.unlines $
+        [ "frontend:"
+        , "  root: \"" <> encodeUtf8 (Text.pack directory) <> "\""
+        ]
+            <> extraSettings
+
+loadsFrontendDefaults :: IO ()
+loadsFrontendDefaults = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        (catalogDocument <> frontendBlock directory [])
+    catalog <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFile (directory </> "catalog.yaml")
+    assertEqual
+        "frontend defaults"
+        (Just (FrontendConfig (Text.pack directory) True []))
+        catalog.frontend
+
+loadsFrontendSettings :: IO ()
+loadsFrontendSettings = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    writeCleanupWorker directory
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        ( catalogDocument
+            <> frontendBlock
+                directory
+                [ "  serviceWorker: false"
+                , "  allowedHosts: [hedger.test, localhost]"
+                ]
+        )
+    catalog <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFile (directory </> "catalog.yaml")
+    assertEqual
+        "explicit frontend"
+        (Just (FrontendConfig (Text.pack directory) False ["hedger.test", "localhost"]))
+        catalog.frontend
+
+omitsFrontend :: IO ()
+omitsFrontend = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    ByteString.writeFile (directory </> "catalog.yaml") catalogDocument
+    catalog <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFile (directory </> "catalog.yaml")
+    assertEqual "API-only frontend" Nothing catalog.frontend
+
+appliesFrontendOverride :: IO ()
+appliesFrontendOverride = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    let overrideRoot = directory </> "override-dist"
+        overrideText = Text.pack overrideRoot
+    createDirectory overrideRoot
+    writeCleanupWorker overrideRoot
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        ( catalogDocument
+            <> frontendBlock
+                directory
+                [ "  serviceWorker: false"
+                , "  allowedHosts: [file.test]"
+                ]
+        )
+    configured <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFileWithFrontendRoot
+                (Just overrideText)
+                (directory </> "catalog.yaml")
+    assertEqual
+        "override keeps other frontend settings"
+        (Just (FrontendConfig overrideText False ["file.test"]))
+        configured.frontend
+    ByteString.writeFile
+        (directory </> "api-only.yaml")
+        catalogDocument
+    enabled <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFileWithFrontendRoot
+                (Just overrideText)
+                (directory </> "api-only.yaml")
+    assertEqual
+        "override enables defaults in API-only catalog"
+        (Just (FrontendConfig overrideText True []))
+        enabled.frontend
+
+parsesFrontendOption :: IO ()
+parsesFrontendOption = do
+    assertEqual
+        "parsed frontend root"
+        (Right ("catalog.yaml", Just "/srv/hedger"))
+        ( parseCatalogOptions
+            ["--config", "catalog.yaml", "--frontend-root", "/srv/hedger"]
+        )
+    assertEqual
+        "omitted frontend root"
+        (Right ("catalog.yaml", Nothing))
+        (parseCatalogOptions ["--config", "catalog.yaml"])
+    assertBool
+        "config remains required"
+        (isLeft (parseCatalogOptions ["--frontend-root", "/srv/hedger"]))
+
+rejectsFrontendInLedgerSettings :: IO ()
+rejectsFrontendInLedgerSettings = withTempConfigDir $ \directory -> do
+    ByteString.writeFile
+        (directory </> "personal.settings.yaml")
+        (personalSettings <> "frontend:\n  root: /srv/hedger\n")
+    ByteString.writeFile (directory </> "business.settings.yaml") businessSettings
+    ByteString.writeFile (directory </> "catalog.yaml") catalogDocument
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "names frontend" ("frontend" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsFrontendInCatalogLedger :: IO ()
+rejectsFrontendInCatalogLedger = do
+    let document =
+            ByteString.unlines
+                [ "version: 3"
+                , "ledgers:"
+                , "  - id: personal"
+                , "    label: Personal"
+                , "    journalPath: personal.journal"
+                , "    configPath: personal.settings.yaml"
+                , "    frontend:"
+                , "      root: /srv/hedger"
+                ]
+    case decodeCatalogFileConfig document of
+        Left problem ->
+            assertBool "names frontend ledger key" ("frontend" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsFrontendInVersionOneSettings :: IO ()
+rejectsFrontendInVersionOneSettings = do
+    let document =
+            ByteString.unlines
+                [ "version: 1"
+                , "journal:"
+                , "  path: fixture.journal"
+                , "frontend:"
+                , "  root: /srv/hedger"
+                ]
+    case parseConfig (Just document) [] of
+        Left problem ->
+            assertBool "names frontend setting" ("frontend" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsInvalidFrontendRoots :: IO ()
+rejectsInvalidFrontendRoots = withTempConfigDir $ \directory -> do
+    let writeRoot name root =
+            ByteString.writeFile
+                (directory </> name)
+                ( catalogDocument
+                    <> ByteString.unlines
+                        [ "frontend:"
+                        , "  root: \"" <> encodeUtf8 root <> "\""
+                        ]
+                )
+        assertRejected name needle = do
+            result <- loadCatalogFile (directory </> name)
+            case result of
+                Left problem ->
+                    assertBool
+                        ("mentions " <> Text.unpack needle)
+                        (needle `Text.isInfixOf` problem)
+                Right _ -> assertFailure "expected failure"
+    writeRoot "relative.yaml" "relative/dist"
+    assertRejected "relative.yaml" "absolute path"
+    writeRoot "blank.yaml" "   "
+    assertRejected "blank.yaml" "non-empty frontend root"
+    writeCatalogLedgerFiles directory
+    ByteString.writeFile (directory </> "catalog.yaml") catalogDocument
+    overrideResult <-
+        loadCatalogFileWithFrontendRoot (Just "relative/override") (directory </> "catalog.yaml")
+    case overrideResult of
+        Left problem ->
+            assertBool "override must be absolute" ("absolute path" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsInvalidAllowedHosts :: IO ()
+rejectsInvalidAllowedHosts = withTempConfigDir $ \directory -> do
+    let document =
+            catalogDocument
+                <> frontendBlock directory ["  allowedHosts: [\"bad host\"]"]
+    ByteString.writeFile (directory </> "catalog.yaml") document
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "rejects whitespace in host" ("whitespace" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsLeadingZerosAndInvalidIpv6 :: IO ()
+rejectsLeadingZerosAndInvalidIpv6 = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    mapM_
+        (assertInvalidAllowedHost directory)
+        [ "host:01"
+        , "host:080"
+        , "[::1]:01"
+        , "[::1]:080"
+        , "01.2.3.4"
+        , "256.0.0.1"
+        , "1.2.3.04"
+        , "[::1::2]"
+        , "[1::2::3]"
+        , "[1.2.3.4::]"
+        , "[::1.2.3.4:2]"
+        , "[1.2.3.4::1]"
+        , "[::ffff:192.0.02.1]"
+        , "[1:2:3:4:5:6:7:8::]"
+        , "[::1:2:3:4:5:6:7:8]"
+        ]
+
+rejectsInvalidListenAddresses :: IO ()
+rejectsInvalidListenAddresses = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    mapM_
+        (assertInvalidListenAddress directory)
+        ["[::1]", "[2001:db8::1]", "*4", "*6", "host:80", "::1::2"]
+
+acceptsBareListenAddresses :: IO ()
+acceptsBareListenAddresses = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    mapM_ (assertValidListenAddress directory) ["127.0.0.1", "localhost", "::1", "::", "*"]
+
+assertInvalidListenAddress :: FilePath -> Text -> IO ()
+assertInvalidListenAddress directory address = do
+    writeListenCatalog directory address
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem -> do
+            assertBool "names listenAddress" ("listenAddress" `Text.isInfixOf` problem)
+        Right _ -> assertFailure ("expected failure for listen address " <> Text.unpack address)
+
+assertValidListenAddress :: FilePath -> Text -> IO ()
+assertValidListenAddress directory address = do
+    writeListenCatalog directory address
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem -> assertFailure (Text.unpack problem)
+        Right catalog ->
+            assertEqual
+                "normalized listen address"
+                (Text.toLower address)
+                catalog.listenAddress
+
+writeListenCatalog :: FilePath -> Text -> IO ()
+writeListenCatalog directory address =
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        ( catalogDocument
+            <> ByteString.unlines
+                [ "server:"
+                , "  listenAddress: \"" <> encodeUtf8 address <> "\""
+                ]
+        )
+
+rejectsMissingCleanupWorker :: IO ()
+rejectsMissingCleanupWorker = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        (catalogDocument <> frontendBlock directory ["  serviceWorker: false"])
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "mentions cleanup worker" ("sw-cleanup.js" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected missing cleanup worker failure"
+
+rejectsEscapingCleanupWorker :: IO ()
+rejectsEscapingCleanupWorker = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    let dist = directory </> "dist"
+        secret = directory </> "secret-worker.js"
+    createDirectory dist
+    ByteString.writeFile secret "self.addEventListener('install', () => {});\n"
+    createFileLink secret (dist </> "sw-cleanup.js")
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        ( catalogDocument
+            <> ByteString.unlines
+                [ "frontend:"
+                , "  root: \"" <> encodeUtf8 (Text.pack dist) <> "\""
+                , "  serviceWorker: false"
+                ]
+        )
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "mentions containment" ("contained" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected escaping cleanup worker failure"
+
+rejectsDirectoryCleanupWorker :: IO ()
+rejectsDirectoryCleanupWorker = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    createDirectory (directory </> "sw-cleanup.js")
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        (catalogDocument <> frontendBlock directory ["  serviceWorker: false"])
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "requires regular file" ("regular file" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected directory cleanup worker failure"
+
+rejectsUnreadableCleanupWorker :: IO ()
+rejectsUnreadableCleanupWorker = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    let cleanup = directory </> "sw-cleanup.js"
+    writeCleanupWorker directory
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        (catalogDocument <> frontendBlock directory ["  serviceWorker: false"])
+    setPermissions cleanup (setOwnerReadable False emptyPermissions)
+    directRead <- try (ByteString.readFile cleanup) :: IO (Either IOException ByteString)
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    setPermissions
+        cleanup
+        (setOwnerReadable True (setOwnerWritable True emptyPermissions))
+    case directRead of
+        Right _ -> pure ()
+        Left _ -> case result of
+            Left problem ->
+                assertBool "requires readable file" ("not readable" `Text.isInfixOf` problem)
+            Right _ -> assertFailure "expected unreadable cleanup worker failure"
+
+rejectsUnknownFrontendKey :: IO ()
+rejectsUnknownFrontendKey = withTempConfigDir $ \directory -> do
+    let document =
+            catalogDocument
+                <> frontendBlock directory ["  unknownFeature: true"]
+    case decodeCatalogFileConfig document of
+        Left problem ->
+            assertBool
+                "names nested unknown key"
+                ("frontend.unknownFeature" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+rejectsControlCharsInRoot :: IO ()
+rejectsControlCharsInRoot = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    ByteString.writeFile
+        (directory </> "catalog.yaml")
+        ( catalogDocument
+            <> ByteString.unlines
+                [ "frontend:"
+                , "  root: \"/srv/hedger\\nroot\""
+                ]
+        )
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem ->
+            assertBool "mentions control characters" ("control characters" `Text.isInfixOf` problem)
+        Right _ -> assertFailure "expected failure"
+
+loadsBlockStyleAllowedHosts :: IO ()
+loadsBlockStyleAllowedHosts = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    let hosts =
+            [ "Hedger.Test"
+            , "hedger.test:8443"
+            , "[::1]"
+            , "[2001:db8::1]:443"
+            , "[1:2:3:4:5:6:7:8]"
+            , "[::ffff:192.0.2.1]"
+            , "[::192.0.2.1]"
+            , "[2001:db8::192.0.2.1]"
+            , "localhost"
+            , "127.0.0.1"
+            ]
+        block =
+            ByteString.unlines $
+                [ "frontend:"
+                , "  root: \"" <> encodeUtf8 (Text.pack directory) <> "\""
+                , "  allowedHosts:"
+                ]
+                    <> fmap
+                        (\host -> "    - \"" <> encodeUtf8 host <> "\"")
+                        hosts
+    ByteString.writeFile (directory </> "catalog.yaml") (catalogDocument <> block)
+    catalog <-
+        either (assertFailure . Text.unpack) pure
+            =<< loadCatalogFile (directory </> "catalog.yaml")
+    assertEqual
+        "block allowed hosts"
+        (Just (FrontendConfig (Text.pack directory) True hosts))
+        catalog.frontend
+
+rejectsMalformedAllowedHosts :: IO ()
+rejectsMalformedAllowedHosts = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    let invalidHosts =
+            [ "host:abc"
+            , "host:0"
+            , "host:65536"
+            , "host:99999"
+            , "host:123456"
+            , "host:+80"
+            , "host: 80"
+            , "::1"
+            , "[::1"
+            , "[::1]]"
+            , "[::1]:abc"
+            , "[::1]:0"
+            , "[::1]:65536"
+            , "bad host"
+            , "bad_host.test"
+            , "example..com"
+            , "-bad.test"
+            , "bad-.test"
+            , "https://example.com"
+            , "user@example.com"
+            , "example.com/path"
+            , "[:::]"
+            , "[1:2]"
+            , "[gg::1]"
+            , "host:\xFF11\xFF12\xFF13"
+            , "HOST:80:90"
+            ]
+    mapM_ (assertInvalidAllowedHost directory) invalidHosts
+
+assertInvalidAllowedHost :: FilePath -> Text -> IO ()
+assertInvalidAllowedHost directory host = do
+    let document =
+            catalogDocument
+                <> ByteString.unlines
+                    [ "frontend:"
+                    , "  root: \"" <> encodeUtf8 (Text.pack directory) <> "\""
+                    , "  allowedHosts:"
+                    , "    - \"" <> encodeUtf8 host <> "\""
+                    ]
+    ByteString.writeFile (directory </> "catalog.yaml") document
+    result <- loadCatalogFile (directory </> "catalog.yaml")
+    case result of
+        Left problem -> do
+            assertBool
+                ("names entry " <> Text.unpack host)
+                ("Invalid allowedHosts entry" `Text.isInfixOf` problem)
+            assertBool
+                ("names invalid host " <> Text.unpack host)
+                (encodeUtf8 host `ByteString.isInfixOf` encodeUtf8 problem)
+        Right _ -> assertFailure ("expected failure for " <> Text.unpack host)
+
+loadsCatalogCliGlue :: IO ()
+loadsCatalogCliGlue = withTempConfigDir $ \directory -> do
+    writeCatalogLedgerFiles directory
+    writeCleanupWorker directory
+    let catalogPath = directory </> "catalog.yaml"
+        overrideRoot = directory </> "override-dist"
+        overrideText = Text.pack overrideRoot
+    createDirectory overrideRoot
+    writeCleanupWorker overrideRoot
+    ByteString.writeFile
+        catalogPath
+        ( catalogDocument
+            <> frontendBlock
+                directory
+                [ "  serviceWorker: false"
+                , "  allowedHosts: [file.test]"
+                ]
+        )
+    configured <-
+        either (assertFailure . Text.unpack) pure
+            =<< parseAndLoadCatalog
+                ["--config", Text.pack catalogPath, "--frontend-root", overrideText]
+    assertEqual
+        "CLI override through glue"
+        (Just (FrontendConfig overrideText False ["file.test"]))
+        configured.frontend
+    plainConfig <-
+        either (assertFailure . Text.unpack) pure
+            =<< parseAndLoadCatalog ["--config", Text.pack catalogPath]
+    assertEqual
+        "CLI without override"
+        (Just (FrontendConfig (Text.pack directory) False ["file.test"]))
+        plainConfig.frontend
+    invalid <-
+        parseAndLoadCatalog
+            ["--config", Text.pack catalogPath, "--frontend-root", "relative"]
+    assertBool "relative override rejected" (isLeft invalid)

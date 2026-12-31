@@ -15,6 +15,7 @@ module Hedger.Config (
     loadConfig,
     parseConfig,
     Catalog (..),
+    FrontendConfig (..),
     LedgerConfig (..),
     LedgerId,
     ledgerIdText,
@@ -22,6 +23,9 @@ module Hedger.Config (
     decodeCatalogFileConfig,
     loadCatalog,
     loadCatalogFile,
+    loadCatalogFileWithFrontendRoot,
+    parseAndLoadCatalog,
+    parseCatalogOptions,
 ) where
 
 import Control.Applicative ((<|>))
@@ -34,6 +38,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as ByteString
 import Data.Char qualified as Char
 import Data.Foldable qualified as Foldable
+import Data.List qualified as List
 import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -43,8 +48,12 @@ import Data.Text qualified as Text
 import Data.Yaml qualified as Yaml
 import GHC.Generics (Generic)
 import Options.Applicative qualified as Options
-import System.FilePath (isAbsolute, normalise, takeDirectory, (</>))
+import System.Directory qualified as Directory
+import System.FilePath (addTrailingPathSeparator, isAbsolute, normalise, takeDirectory, (</>))
+import System.IO (IOMode (ReadMode), withBinaryFile)
+import System.Posix.Files qualified as PosixFiles
 
+import Hedger.Config.Host qualified as Host
 import Hedger.Domain.Investment qualified as Investment
 import Hedger.Domain.Period (MonthOfYear, mkMonthOfYear)
 
@@ -88,12 +97,20 @@ data LedgerConfig = LedgerConfig
     }
     deriving stock (Eq, Show)
 
+data FrontendConfig = FrontendConfig
+    { root :: Text
+    , serviceWorker :: Bool
+    , allowedHosts :: [Text]
+    }
+    deriving stock (Eq, Show)
+
 data Catalog = Catalog
     { defaultLedger :: Maybe LedgerId
     , ledgers :: Map LedgerId LedgerConfig
     , ledgerOrder :: [LedgerId]
     , listenAddress :: Text
     , listenPort :: Port
+    , frontend :: Maybe FrontendConfig
     }
     deriving stock (Eq, Show)
 
@@ -143,6 +160,15 @@ data CatalogFileConfig = CatalogFileConfig
     , server :: Maybe ServerFileConfig
     , defaultLedger :: Maybe Text
     , ledgers :: [LedgerFileConfig]
+    , frontend :: Maybe FrontendFileConfig
+    }
+    deriving stock (Eq, Show, Generic)
+    deriving anyclass (FromJSON, ToJSON)
+
+data FrontendFileConfig = FrontendFileConfig
+    { root :: Text
+    , serviceWorker :: Maybe Bool
+    , allowedHosts :: Maybe [Text]
     }
     deriving stock (Eq, Show, Generic)
     deriving anyclass (FromJSON, ToJSON)
@@ -237,6 +263,11 @@ assetClassText assetClass =
         Investment.Property -> "property"
         Investment.Other -> "other"
 
+data CatalogCliOptions = CatalogCliOptions
+    { cliConfigPath :: Text
+    , cliFrontendRoot :: Maybe Text
+    }
+
 data CliOptions = CliOptions
     { cliConfigPath :: Maybe Text
     , cliJournalPath :: Maybe Text
@@ -273,11 +304,19 @@ parseConfig document arguments = do
 
 loadCatalog :: IO (Either Text Catalog)
 loadCatalog = do
-    configPath <- Options.execParser catalogParserInfo
-    loadCatalogFile (Text.unpack configPath)
+    options <- Options.execParser catalogParserInfo
+    loadCatalogFileWithFrontendRoot options.cliFrontendRoot (Text.unpack options.cliConfigPath)
 
 loadCatalogFile :: FilePath -> IO (Either Text Catalog)
-loadCatalogFile path = do
+loadCatalogFile = loadCatalogFileWithFrontendRoot Nothing
+
+{- | Load a version-3 catalog. When a CLI frontend root override is supplied it
+takes precedence over @frontend.root@ in the catalog, preserving the catalog's
+other frontend settings; in an API-only catalog it enables the frontend with
+the default @serviceWorker@ and @allowedHosts@ values.
+-}
+loadCatalogFileWithFrontendRoot :: Maybe Text -> FilePath -> IO (Either Text Catalog)
+loadCatalogFileWithFrontendRoot frontendRootOverride path = do
     loaded <- readConfigurationFile path
     case loaded of
         Left problem ->
@@ -293,7 +332,7 @@ loadCatalogFile path = do
             case decoded of
                 Left problem -> pure (Left problem)
                 Right fileConfig ->
-                    resolveCatalogIO (takeDirectory path) fileConfig
+                    resolveCatalogIO frontendRootOverride (takeDirectory path) fileConfig
 
 decodeCatalogFileConfig :: ByteString -> Either Text CatalogFileConfig
 decodeCatalogFileConfig contents = do
@@ -333,37 +372,194 @@ validateLedgerEntry (Aeson.Object fields)
             )
 validateLedgerEntry _ = Right ()
 
-resolveCatalogIO :: FilePath -> CatalogFileConfig -> IO (Either Text Catalog)
-resolveCatalogIO baseDir fileConfig =
-    case resolveServerConfig fileConfig.server of
-        Left problem -> pure (Left problem)
-        Right (listenAddress, listenPort) ->
-            case traverse mkLedgerId fileConfig.defaultLedger of
+resolveCatalogIO :: Maybe Text -> FilePath -> CatalogFileConfig -> IO (Either Text Catalog)
+resolveCatalogIO frontendRootOverride baseDir fileConfig =
+    case (resolveServerConfig fileConfig.server, resolvedFrontend) of
+        (Left problem, _) -> pure (Left problem)
+        (_, Left problem) -> pure (Left problem)
+        (Right (listenAddress, listenPort), Right frontend) -> do
+            frontendCheck <- validateFrontendCleanup frontend
+            case frontendCheck of
                 Left problem -> pure (Left problem)
-                Right defaultLedger -> do
-                    entriesResult <- resolveLedgersIO baseDir fileConfig fileConfig.ledgers
-                    case entriesResult of
-                        Left problem -> pure (Left problem)
-                        Right entries -> do
-                            let ledgers = Map.fromList entries
-                                ledgerOrder = fst <$> entries
-                            let defaultLedgerError =
-                                    "Default ledger must name a configured ledger."
-                            if null entries
-                                then pure (Left "At least one ledger is required.")
+                Right () ->
+                    resolveCatalogLedgers
+                        listenAddress
+                        listenPort
+                        frontend
+                        baseDir
+                        fileConfig
+  where
+    resolvedFrontend =
+        resolveFrontendConfig frontendRootOverride fileConfig.frontend
+
+resolveCatalogLedgers ::
+    Text ->
+    Port ->
+    Maybe FrontendConfig ->
+    FilePath ->
+    CatalogFileConfig ->
+    IO (Either Text Catalog)
+resolveCatalogLedgers listenAddress listenPort frontend baseDir fileConfig =
+    case traverse mkLedgerId fileConfig.defaultLedger of
+        Left problem -> pure (Left problem)
+        Right defaultLedger -> do
+            entriesResult <- resolveLedgersIO baseDir fileConfig fileConfig.ledgers
+            case entriesResult of
+                Left problem -> pure (Left problem)
+                Right entries -> do
+                    let ledgers = Map.fromList entries
+                        ledgerOrder = fst <$> entries
+                    let defaultLedgerError =
+                            "Default ledger must name a configured ledger."
+                    if null entries
+                        then pure (Left "At least one ledger is required.")
+                        else
+                            if Map.size ledgers /= length entries
+                                then pure (Left "Ledger IDs must be unique.")
                                 else
-                                    if Map.size ledgers /= length entries
-                                        then pure (Left "Ledger IDs must be unique.")
-                                        else
-                                            if not (maybe True (`Map.member` ledgers) defaultLedger)
-                                                then pure (Left defaultLedgerError)
-                                                else pure (Right Catalog{..})
+                                    if not (maybe True (`Map.member` ledgers) defaultLedger)
+                                        then pure (Left defaultLedgerError)
+                                        else pure (Right Catalog{..})
+
+validateFrontendCleanup :: Maybe FrontendConfig -> IO (Either Text ())
+validateFrontendCleanup Nothing = pure (Right ())
+validateFrontendCleanup (Just frontend)
+    | frontend.serviceWorker = pure (Right ())
+    | otherwise = validateCleanupWorker frontend.root
+
+validateCleanupWorker :: Text -> IO (Either Text ())
+validateCleanupWorker configuredRoot = do
+    rootResult <-
+        try (Directory.canonicalizePath (Text.unpack configuredRoot)) ::
+            IO (Either IOException FilePath)
+    case rootResult of
+        Left problem ->
+            pure
+                ( Left
+                    ( "Could not resolve frontend root "
+                        <> configuredRoot
+                        <> ": "
+                        <> Text.pack (displayException problem)
+                        <> "."
+                    )
+                )
+        Right canonicalRoot -> do
+            let rawCleanup = Text.unpack configuredRoot </> "sw-cleanup.js"
+            cleanupResult <-
+                try (Directory.canonicalizePath rawCleanup) ::
+                    IO (Either IOException FilePath)
+            case cleanupResult of
+                Left _ -> pure (Left (missingCleanupWorkerMessage rawCleanup))
+                Right canonicalCleanup
+                    | not (withinRoot canonicalRoot canonicalCleanup) ->
+                        pure
+                            ( Left
+                                ( "Frontend cleanup worker "
+                                    <> Text.pack rawCleanup
+                                    <> " must be contained within the configured frontend root."
+                                )
+                            )
+                    | otherwise -> do
+                        statusResult <-
+                            try (PosixFiles.getFileStatus canonicalCleanup) ::
+                                IO (Either IOException PosixFiles.FileStatus)
+                        case statusResult of
+                            Left _ -> pure (Left (missingCleanupWorkerMessage rawCleanup))
+                            Right status
+                                | not (PosixFiles.isRegularFile status) ->
+                                    pure
+                                        ( Left
+                                            ( "Frontend cleanup worker "
+                                                <> Text.pack rawCleanup
+                                                <> " must be a regular file."
+                                            )
+                                        )
+                                | otherwise -> do
+                                    readableResult <- checkReadable canonicalCleanup
+                                    pure $ case readableResult of
+                                        Left _ ->
+                                            Left
+                                                ( "Frontend cleanup worker "
+                                                    <> Text.pack rawCleanup
+                                                    <> " is not readable."
+                                                )
+                                        Right () -> Right ()
+
+checkReadable :: FilePath -> IO (Either IOException ())
+checkReadable path =
+    try (withBinaryFile path ReadMode (\_ -> pure ()))
+
+missingCleanupWorkerMessage :: FilePath -> Text
+missingCleanupWorkerMessage rawCleanup =
+    "Frontend serviceWorker is disabled, but the cleanup worker "
+        <> Text.pack rawCleanup
+        <> " was not found."
+
+withinRoot :: FilePath -> FilePath -> Bool
+withinRoot canonicalRoot candidate =
+    candidate /= canonicalRoot
+        && addTrailingPathSeparator canonicalRoot `List.isPrefixOf` candidate
+
+resolveFrontendConfig ::
+    Maybe Text ->
+    Maybe FrontendFileConfig ->
+    Either Text (Maybe FrontendConfig)
+resolveFrontendConfig override configured =
+    case (override, configured) of
+        (Nothing, Nothing) -> Right Nothing
+        (_, Just fileConfig) -> do
+            rootValue <-
+                validateFrontendRoot (maybe fileConfig.root id override)
+            hosts <- traverse validateAllowedHost (orDefault fileConfig.allowedHosts [])
+            pure . Just $
+                FrontendConfig
+                    { root = rootValue
+                    , serviceWorker = orDefault fileConfig.serviceWorker True
+                    , allowedHosts = hosts
+                    }
+        (Just overrideRoot, Nothing) ->
+            Just <$> mkFrontendConfig overrideRoot
+  where
+    mkFrontendConfig overrideRoot = do
+        rootValue <- validateFrontendRoot overrideRoot
+        pure
+            FrontendConfig
+                { root = rootValue
+                , serviceWorker = True
+                , allowedHosts = []
+                }
+
+validateFrontendRoot :: Text -> Either Text Text
+validateFrontendRoot raw
+    | Text.null raw || Text.all Char.isSpace raw =
+        Left "A non-empty frontend root is required."
+    | Text.any Char.isControl raw =
+        Left "Frontend root must not contain control characters."
+    | not (isAbsolute (Text.unpack raw)) =
+        Left "Frontend root must be an absolute path."
+    | otherwise = Right raw
+
+validateAllowedHost :: Text -> Either Text Text
+validateAllowedHost raw =
+    case Host.parseAllowedHost raw of
+        Left problem ->
+            Left
+                ( "Invalid allowedHosts entry \""
+                    <> raw
+                    <> "\": "
+                    <> problem
+                    <> "."
+                )
+        Right _ -> Right raw
 
 resolveServerConfig :: Maybe ServerFileConfig -> Either Text (Text, Port)
 resolveServerConfig server = do
     listenPort <- mkPort ((server >>= (.port)) `orDefault` 8080)
-    let listenAddress = (server >>= (.listenAddress)) `orDefault` "127.0.0.1"
-    requireToken "listen address" listenAddress
+    let rawListenAddress = (server >>= (.listenAddress)) `orDefault` "127.0.0.1"
+    listenAddress <-
+        case Host.parseListenAddress rawListenAddress of
+            Left problem -> Left ("Invalid listenAddress: " <> problem)
+            Right value -> Right value
     pure (listenAddress, listenPort)
 
 resolveLedgersIO ::
@@ -497,19 +693,49 @@ resolveRelativePath baseDir raw =
                         else normalise (baseDir </> Text.unpack raw)
              in Text.pack combined
 
-catalogParserInfo :: Options.ParserInfo Text
+catalogParserInfo :: Options.ParserInfo CatalogCliOptions
 catalogParserInfo =
     Options.info
-        ( Options.helper
-            <*> ( Text.pack
-                    <$> Options.strOption
-                        ( Options.long "config"
-                            <> Options.metavar "PATH"
-                            <> Options.help "Version-3 YAML configuration"
-                        )
-                )
-        )
+        (Options.helper <*> catalogCliOptionsParser)
         (Options.fullDesc <> Options.progDesc "Run the Hedger read-only ledger backend")
+
+catalogCliOptionsParser :: Options.Parser CatalogCliOptions
+catalogCliOptionsParser =
+    CatalogCliOptions
+        <$> ( Text.pack
+                <$> Options.strOption
+                    ( Options.long "config"
+                        <> Options.metavar "PATH"
+                        <> Options.help "Version-3 YAML configuration"
+                    )
+            )
+        <*> optionalText
+            "frontend-root"
+            "PATH"
+            "Override the catalog frontend root directory"
+
+{- | Parse catalog CLI arguments and load the resulting catalog. This is the
+testable glue used around 'loadCatalog' without the process parser.
+-}
+parseAndLoadCatalog :: [Text] -> IO (Either Text Catalog)
+parseAndLoadCatalog arguments =
+    case parseCatalogOptions arguments of
+        Left problem -> pure (Left problem)
+        Right (configPath, frontendRoot) ->
+            loadCatalogFileWithFrontendRoot frontendRoot (Text.unpack configPath)
+
+-- | Parse catalog CLI options without executing the process parser.
+parseCatalogOptions :: [Text] -> Either Text (Text, Maybe Text)
+parseCatalogOptions arguments =
+    case Options.execParserPure Options.defaultPrefs catalogParserInfo argumentStrings of
+        Options.Success options ->
+            Right (options.cliConfigPath, options.cliFrontendRoot)
+        Options.Failure failure ->
+            Left . Text.pack . fst $ Options.renderFailure failure "hedger-server"
+        Options.CompletionInvoked _ ->
+            Left "Shell completion is not available through the pure configuration parser."
+  where
+    argumentStrings = Text.unpack <$> arguments
 
 -- * Configuration file parsing
 readConfigurationFile :: FilePath -> IO (Either IOException ByteString)
@@ -666,9 +892,21 @@ assetClassMappingFrom configured = do
 validate :: Config -> Either Text Config
 validate config = do
     requireNonBlank "journal path" config.journalPath
-    requireToken "listen address" config.listenAddress
+    listenAddress <-
+        case Host.parseListenAddress config.listenAddress of
+            Left problem -> Left ("Invalid listenAddress: " <> problem)
+            Right value -> Right value
     requireToken "display commodity" config.defaultDisplayCommodity
-    pure config
+    pure
+        Config
+            { journalPath = config.journalPath
+            , listenAddress = listenAddress
+            , listenPort = config.listenPort
+            , defaultDisplayCommodity = config.defaultDisplayCommodity
+            , fiscalYearStartMonth = config.fiscalYearStartMonth
+            , investmentMappings = config.investmentMappings
+            , assetClassMappings = config.assetClassMappings
+            }
 
 requireNonBlank :: Text -> Text -> Either Text ()
 requireNonBlank label value

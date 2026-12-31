@@ -36,6 +36,7 @@
   uuid,
   vector,
   wai,
+  wai-app-static,
   wai-extra,
   warp,
   yaml,
@@ -74,6 +75,7 @@ mkDerivation {
     unix
     uuid
     wai
+    wai-app-static
     wai-extra
     warp
     yaml

@@ -29,6 +29,7 @@ import Hedger.Application.AppM (Env (..))
 import Hedger.Config (
     Catalog (..),
     Config (..),
+    FrontendConfig (..),
     LedgerConfig (..),
     LedgerId,
     ledgerIdText,
@@ -45,7 +46,10 @@ import Hedger.Infrastructure.SnapshotStore (
  )
 import Hedger.Interface.HTTP.API (application)
 import Hedger.Interface.HTTP.Catalog qualified as CatalogHttp
-import Hedger.Interface.HTTP.Core.Middleware (requestContextMiddleware)
+import Hedger.Interface.HTTP.Core.Middleware (
+    hostRestrictionMiddleware,
+    requestContextMiddleware,
+ )
 
 makeApplication :: Config -> SnapshotStore -> Application
 makeApplication configuration store = productionMiddleware (coreApplication configuration store)
@@ -54,8 +58,15 @@ type LedgerRegistry = Map LedgerId (LedgerConfig, SnapshotStore)
 
 makeCatalogApplication :: Catalog -> LedgerRegistry -> Application
 makeCatalogApplication catalog registry =
-    productionMiddleware (CatalogHttp.catalogApplication catalog.defaultLedger handlers)
+    productionMiddlewareWithHosts
+        allowedHosts
+        ( CatalogHttp.catalogApplicationWithFrontend
+            catalog.defaultLedger
+            catalog.frontend
+            handlers
+        )
   where
+    allowedHosts = maybe [] (.allowedHosts) catalog.frontend
     handlers = CatalogHttp.CatalogHandlers readReady readEntries statusFor appFor
     readReady = do
         let stores =
@@ -91,6 +102,10 @@ statusText state =
 
 productionMiddleware :: Middleware
 productionMiddleware = requestContextMiddleware
+
+productionMiddlewareWithHosts :: [Text] -> Middleware
+productionMiddlewareWithHosts allowedHosts =
+    requestContextMiddleware . hostRestrictionMiddleware allowedHosts
 
 coreApplication :: Config -> SnapshotStore -> Application
 coreApplication configuration store =

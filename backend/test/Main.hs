@@ -10,6 +10,7 @@ import Hedger.Application.AppMSpec (appMSpec)
 import Hedger.Application.EventsSpec (eventsSpec)
 import Hedger.Application.Internal.CursorSpec (cursorSpec)
 import Hedger.Application.TransactionQuerySpec (transactionQuerySpec)
+import Hedger.Config.HostSpec (hostSpec)
 import Hedger.ConfigSpec (configSpec)
 import Hedger.Domain.AccountSpec (accountSpec)
 import Hedger.Domain.ActivityEventSpec (activityEventSpec)
@@ -28,6 +29,7 @@ import Hedger.Infrastructure.SnapshotStoreSpec (snapshotStoreSpec)
 import Hedger.Interface.HTTP.APISpec (apiSpec)
 import Hedger.Interface.HTTP.Core.CommonSpec (commonSpec)
 import Hedger.Interface.HTTP.Endpoints.EventsSpec (httpEventsSpec)
+import Hedger.Interface.HTTP.StaticSpec (staticSpec)
 import Hedger.Runtime.ServerSpec (serverSpec)
 
 main :: IO ()
@@ -35,7 +37,8 @@ main =
     defaultMain $
         testGroup
             "hedger"
-            [ configSpec
+            [ hostSpec
+            , configSpec
             , httpEventsSpec
             , investmentsSpec
             , investmentPerformanceLawsSpec
@@ -52,6 +55,7 @@ main =
             , apiSpec
             , commonSpec
             , eventsSpec
+            , staticSpec
             , serverSpec
             , periodSpec
             , accountSpec
