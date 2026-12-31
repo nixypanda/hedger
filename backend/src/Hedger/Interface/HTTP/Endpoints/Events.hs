@@ -6,8 +6,10 @@ module Hedger.Interface.HTTP.Endpoints.Events (
 ) where
 
 import Data.ByteString.Builder (Builder, byteString)
+import Data.Char qualified as Char
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Text (Text)
+import Data.Text qualified as Text
 import Data.Text.Encoding qualified as TextEncoding
 import Network.Wai qualified as Wai
 import Network.Wai.EventSource (ServerEvent (..), eventSourceAppIO)
@@ -43,12 +45,39 @@ eventsApplicationWithHeartbeat interval environment request sendResponse = do
     let nextEvent =
             atomicModifyIORef' opening (Nothing,)
                 >>= maybe (nextServerEvent interval subscription) pure
-    eventSourceAppIO nextEvent request sendResponse
+    eventSourceAppIO nextEvent request $ \response ->
+        sendResponse (Wai.mapResponseHeaders addStreamingHeaders response)
+  where
+    addStreamingHeaders headers =
+        [ ("Cache-Control", "no-cache")
+        , ("X-Accel-Buffering", "no")
+        ]
+            <> filter keepHeader headers
+    keepHeader (name, _) =
+        name /= "Cache-Control" && name /= "X-Accel-Buffering"
 
 lastEventId :: Wai.Request -> Maybe EventStateId
 lastEventId request = do
     raw <- lookup "Last-Event-ID" (Wai.requestHeaders request)
-    either (const Nothing) (Just . EventStateId) (TextEncoding.decodeUtf8' raw)
+    decoded <- either (const Nothing) Just (TextEncoding.decodeUtf8' raw)
+    if validEventStateId decoded
+        then Just (EventStateId decoded)
+        else Nothing
+
+validEventStateId :: Text -> Bool
+validEventStateId value =
+    not (Text.any invalidCharacter value)
+        && ( value == "unavailable"
+                || nonEmptyAfterPrefix "revision:" value
+                || nonEmptyAfterPrefix "stale:" value
+           )
+  where
+    invalidCharacter character =
+        Char.isSpace character || Char.isControl character
+    nonEmptyAfterPrefix prefix text =
+        case Text.stripPrefix prefix text of
+            Just remaining -> not (Text.null remaining)
+            Nothing -> False
 
 {- | An event without data is not dispatched by the browser, yet its id is
 remembered and sent back on reconnection. That lets a client that connected once

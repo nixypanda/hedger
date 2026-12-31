@@ -7,9 +7,12 @@
 }:
 
 let
+  shared = import ./shared.nix { inherit lib; };
   cfg = config.services.hedger;
   enabledInstances = lib.filterAttrs (_: instance: instance.enable) cfg.instances;
   instanceNames = builtins.attrNames enabledInstances;
+  nginxCompat = config.services.hedger.nginxCompat or false;
+  frontendRoot = "${cfg.frontendPackage}/share/hedger";
 
   ledgerType = lib.types.submodule (
     { name, ... }:
@@ -35,12 +38,13 @@ let
   );
 
   instanceType = lib.types.submodule (
+    { name, ... }:
     {
-      config,
-      name,
-      ...
-    }:
-    {
+      # The optional nginx compatibility module adds its legacy per-instance
+      # options here. The base module rejects unknown fields, so those options
+      # stay out of this module's declared option set.
+      freeformType = lib.types.attrsOf lib.types.anything;
+
       options = {
         enable = lib.mkEnableOption "this Hedger deployment instance";
 
@@ -65,16 +69,45 @@ let
           description = "Named ledgers sharing this instance's access policy.";
         };
 
-        hostName = lib.mkOption {
+        listenAddress = lib.mkOption {
           type = lib.types.str;
-          description = "Hostname served by nginx for this instance.";
-          example = "ledger.example.net";
+          default = "127.0.0.1";
+          description = ''
+            Address the backend listens on. Keep the loopback default and place
+            an edge reverse proxy in front for TLS, authentication, and access
+            control; loopback is not an authentication boundary. Set another
+            address only when a proxy or trusted network requires it.
+          '';
+          example = "0.0.0.0";
         };
 
         port = lib.mkOption {
           type = lib.types.port;
           default = 8080;
-          description = "Unique localhost port for this instance's backend.";
+          description = "Unique local port for this instance's backend and frontend.";
+        };
+
+        serviceWorker = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Whether the frontend registers its service worker. Set this to false
+            when the edge proxy uses Basic Auth or forward auth, so cached
+            responses cannot bypass or break the auth flow. The frontend's
+            cleanup worker unregisters an existing worker and clears its caches
+            when this transitions to false.
+          '';
+        };
+
+        allowedHosts = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = ''
+            Optional allowlist for Host-header validation by the backend. An
+            empty list accepts any Host. The host is not used for routing: one
+            instance serves its frontend and API together on one origin.
+          '';
+          example = [ "ledger.example.net" ];
         };
 
         supplementaryGroups = lib.mkOption {
@@ -85,24 +118,9 @@ let
             when a journal tree is managed outside dataDir by another group.
           '';
         };
-
-        enableACME = lib.mkEnableOption "automatic ACME certificates for this hostname";
-        forceSSL = lib.mkEnableOption "HTTP-to-HTTPS redirects for this hostname";
-
-        nginxExtraConfig = lib.mkOption {
-          type = lib.types.lines;
-          default = "";
-          description = ''
-            Extra nginx virtual-host configuration, for example access-control
-            directives supplied by the consuming host.
-          '';
-        };
       };
     }
   );
-
-  serviceName = name: "hedger-${name}";
-  serviceUser = name: "hedger-${name}";
 
   backendConfig =
     name: instance:
@@ -110,49 +128,51 @@ let
       builtins.toJSON {
         version = 3;
         server = {
-          listenAddress = "127.0.0.1";
-          port = instance.port;
+          inherit (instance) listenAddress port;
         };
-        defaultLedger = instance.defaultLedger;
+        frontend = {
+          root = frontendRoot;
+          inherit (instance) serviceWorker allowedHosts;
+        };
+        inherit (instance) defaultLedger;
         ledgers = lib.mapAttrsToList (id: ledger: {
           inherit id;
-          label = ledger.label;
-          journalPath = ledger.journalPath;
-          configPath = ledger.configPath;
+          inherit (ledger) label journalPath configPath;
         }) instance.ledgers;
       }
     );
 
   backendService =
     name: instance:
-    lib.nameValuePair (serviceName name) {
-      description = "Hedger backend for the ${name} instance";
+    lib.nameValuePair (shared.serviceName name) {
+      description = "Hedger service for the ${name} instance";
       after = [ "network.target" ];
       wantedBy = [ "multi-user.target" ];
 
       restartTriggers = [
         cfg.backendPackage
+        cfg.frontendPackage
         (backendConfig name instance)
       ];
 
       serviceConfig = {
         Type = "exec";
-        User = serviceUser name;
-        Group = serviceUser name;
+        User = shared.serviceUser name;
+        Group = shared.serviceUser name;
         SupplementaryGroups = instance.supplementaryGroups;
         WorkingDirectory = instance.dataDir;
-        ExecStart = lib.escapeShellArgs ([
+        ExecStart = lib.escapeShellArgs [
           "${cfg.backendPackage}/bin/hedger-server"
           "--config"
           (backendConfig name instance)
-        ]);
+        ];
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         Restart = "on-failure";
         RestartSec = 5;
         UMask = "0077";
 
-        # The service needs network sockets and read access to its journal, but
-        # no writable filesystem or elevated kernel facilities.
+        # The service needs network sockets and read access to its frontend and
+        # journals, but no writable filesystem or elevated kernel facilities.
         CapabilityBoundingSet = "";
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
@@ -169,6 +189,7 @@ let
         ProtectSystem = "strict";
         ReadOnlyPaths = [
           instance.dataDir
+          frontendRoot
         ]
         ++ (lib.mapAttrsToList (_: ledger: ledger.journalPath) instance.ledgers)
         ++ (lib.mapAttrsToList (_: ledger: ledger.configPath) instance.ledgers);
@@ -184,51 +205,11 @@ let
       };
     };
 
-  nginxVirtualHost =
-    _: instance:
-    {
-      root = "${cfg.frontendPackage}/share/hedger";
-
-      locations = {
-        "= /api" = {
-          proxyPass = "http://127.0.0.1:${toString instance.port}";
-          extraConfig = "proxy_intercept_errors off;";
-        };
-
-        "^~ /api/" = {
-          proxyPass = "http://127.0.0.1:${toString instance.port}";
-          extraConfig = "proxy_intercept_errors off;";
-        };
-
-        "~* ^/assets/.+-[0-9A-Za-z_-]+\\.(?:css|js|map|woff2?|png|svg|webp)$" = {
-          extraConfig = ''
-            expires 1y;
-            add_header Cache-Control "public, max-age=31536000, immutable" always;
-          '';
-        };
-
-        "= /index.html".extraConfig = ''
-          expires -1;
-          add_header Cache-Control "no-cache" always;
-        '';
-
-        "= /sw.js".extraConfig = ''
-          expires -1;
-          add_header Cache-Control "no-cache" always;
-        '';
-
-        "/".tryFiles = "$uri $uri/ /index.html";
-      };
-    }
-    // lib.optionalAttrs instance.enableACME { enableACME = true; }
-    // lib.optionalAttrs instance.forceSSL { forceSSL = true; }
-    // lib.optionalAttrs (instance.nginxExtraConfig != "") {
-      extraConfig = instance.nginxExtraConfig;
-    };
-
   instanceValues = select: map (name: select name enabledInstances.${name}) instanceNames;
 in
 {
+  key = toString ./module.nix;
+
   options.services.hedger = {
     backendPackage = lib.mkOption {
       type = lib.types.package;
@@ -241,10 +222,8 @@ in
       type = lib.types.package;
       default = self.packages.${pkgs.system}.hedger-frontend;
       defaultText = lib.literalExpression "hedger.packages.\${pkgs.system}.hedger-frontend";
-      description = "Static Hedger frontend package served by nginx.";
+      description = "Hedger frontend package served by hedger-server.";
     };
-
-    openFirewall = lib.mkEnableOption "ports 80 and 443 as needed by enabled instances";
 
     instances = lib.mkOption {
       type = lib.types.attrsOf instanceType;
@@ -256,7 +235,7 @@ in
   config = lib.mkIf (enabledInstances != { }) {
     assertions = [
       {
-        assertion = lib.all (name: builtins.match "^[a-z][a-z0-9_-]{0,23}$" name != null) instanceNames;
+        assertion = lib.all (name: builtins.match shared.instanceNamePattern name != null) instanceNames;
         message = ''
           services.hedger instance names must start with a lowercase letter,
           contain only lowercase letters, digits, underscores, or hyphens, and
@@ -268,71 +247,103 @@ in
         message = "Every enabled services.hedger instance must use a unique port.";
       }
       {
-        assertion = lib.allUnique (instanceValues (_: instance: instance.hostName));
-        message = "Every enabled services.hedger instance must use a unique hostName.";
-      }
-      {
         assertion = lib.allUnique (instanceValues (_: instance: instance.dataDir));
         message = "Every enabled services.hedger instance must use a unique dataDir.";
       }
-    ]
-    ++ instanceValues (
-      name: instance: {
+      {
         assertion =
-          lib.hasPrefix "/" instance.dataDir
-          && instance.hostName != ""
-          && instance.ledgers != { }
-          && (instance.defaultLedger == null || builtins.hasAttr instance.defaultLedger instance.ledgers)
-          && lib.all (
-            id:
+          nginxCompat
+          || lib.all (
+            name:
             let
-              ledger = instance.ledgers.${id};
+              instance = enabledInstances.${name};
             in
-            builtins.match "^[a-z][a-z0-9-]{0,23}$" id != null
-            && lib.hasPrefix "/" ledger.journalPath
-            && builtins.match ".*[^[:space:]].*" ledger.label != null
-            && lib.hasPrefix "/" ledger.configPath
-          ) (builtins.attrNames instance.ledgers);
+            builtins.removeAttrs instance shared.coreInstanceFields == { }
+          ) instanceNames;
         message = ''
-          services.hedger.instances.${name} requires valid
-          ledger IDs, absolute journal and settings paths, and non-empty labels and hostName.
+          services.hedger instances contain unsupported options. The base module
+          no longer provides hostName, enableACME, forceSSL, nginxExtraConfig, or
+          top-level openFirewall. Import hedger.nixosModules.nginx for
+          module-managed nginx, or wire your own edge proxy to each instance's
+          listenAddress and port.
         '';
       }
-    );
+    ]
+    ++ lib.concatMap (
+      name:
+      let
+        instance = enabledInstances.${name};
+        ledgerValid =
+          id:
+          let
+            ledger = instance.ledgers.${id};
+          in
+          builtins.match shared.ledgerIdPattern id != null
+          && lib.hasPrefix "/" ledger.journalPath
+          && builtins.match ".*[^[:space:]].*" ledger.label != null
+          && lib.hasPrefix "/" ledger.configPath;
+      in
+      [
+        {
+          assertion = lib.hasPrefix "/" instance.dataDir;
+          message = "services.hedger.instances.${name}.dataDir must be an absolute path.";
+        }
+        {
+          assertion = shared.validListenAddress instance.listenAddress;
+          message = ''
+            services.hedger.instances.${name}.listenAddress must be a non-empty,
+            whitespace-free hostname, IPv4 dotted decimal (no leading zeros),
+            bare IPv6 literal (for example ::1 or ::; brackets are rejected),
+            or the wildcard *. Other wildcard forms are rejected.
+          '';
+        }
+        {
+          assertion = shared.validAllowedHosts instance.allowedHosts;
+          message = ''
+            services.hedger.instances.${name}.allowedHosts entries must be
+            ASCII hostnames or IPv4 labels (1-63 characters per label, no
+            leading zeros in IPv4 octets) or bracketed IPv6 literals,
+            optionally with a :port between 1 and 65535 (no leading zeros),
+            and must not contain whitespace or control characters.
+          '';
+        }
+        {
+          assertion = instance.ledgers != { };
+          message = "services.hedger.instances.${name} requires at least one ledger.";
+        }
+        {
+          assertion =
+            instance.defaultLedger == null || builtins.hasAttr instance.defaultLedger instance.ledgers;
+          message = "services.hedger.instances.${name}.defaultLedger must name one of its configured ledgers.";
+        }
+        {
+          assertion = lib.all ledgerValid (builtins.attrNames instance.ledgers);
+          message = ''
+            services.hedger.instances.${name} requires valid ledger IDs,
+            absolute journalPath and configPath values, and non-empty labels.
+          '';
+        }
+      ]
+    ) instanceNames;
 
-    users.groups = lib.mapAttrs' (name: _: lib.nameValuePair (serviceUser name) { }) enabledInstances;
+    users.groups = lib.mapAttrs' (
+      name: _: lib.nameValuePair (shared.serviceUser name) { }
+    ) enabledInstances;
 
     users.users = lib.mapAttrs' (
       name: instance:
-      lib.nameValuePair (serviceUser name) {
+      lib.nameValuePair (shared.serviceUser name) {
         isSystemUser = true;
-        group = serviceUser name;
+        group = shared.serviceUser name;
         extraGroups = instance.supplementaryGroups;
         home = instance.dataDir;
       }
     ) enabledInstances;
 
     systemd.tmpfiles.rules = instanceValues (
-      name: instance: "d ${instance.dataDir} 0750 root ${serviceUser name} -"
+      name: instance: "d ${instance.dataDir} 0750 root ${shared.serviceUser name} -"
     );
 
     systemd.services = lib.mapAttrs' backendService enabledInstances;
-
-    services.nginx = {
-      enable = true;
-      recommendedGzipSettings = true;
-      recommendedOptimisation = true;
-      recommendedProxySettings = true;
-      virtualHosts = lib.mapAttrs' (
-        name: instance: lib.nameValuePair instance.hostName (nginxVirtualHost name instance)
-      ) enabledInstances;
-    };
-
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall (
-      [ 80 ]
-      ++ lib.optional (lib.any (
-        _: instance: instance.enableACME || instance.forceSSL
-      ) enabledInstances) 443
-    );
   };
 }

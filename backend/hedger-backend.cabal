@@ -51,6 +51,7 @@ library
     Hedger.Application.TransactionQuery
     Hedger.Application.Transactions
     Hedger.Config
+    Hedger.Config.Host
     Hedger.Domain.Account
     Hedger.Domain.Activity
     Hedger.Domain.ActivityEvent
@@ -88,6 +89,7 @@ library
     Hedger.Interface.HTTP.Endpoints.Investments
     Hedger.Interface.HTTP.Endpoints.System
     Hedger.Interface.HTTP.Endpoints.Transactions
+    Hedger.Interface.HTTP.Static
     Hedger.Runtime.Internal.Server
     Hedger.Runtime.Server
 
@@ -123,6 +125,7 @@ library
     unix >=2.8 && <2.9,
     uuid >=1.3 && <1.4,
     wai >=3.2 && <3.3,
+    wai-app-static >=3.1 && <3.2,
     wai-extra >=3.1 && <3.2,
     warp >=3.3 && <3.5,
     yaml >=0.11 && <0.12,
@@ -158,6 +161,7 @@ test-suite hedger-backend-test
     Hedger.Domain.InvestmentPerformanceSpec
     Hedger.Domain.InvestmentSpec
     Hedger.Domain.NetWorthSpec
+    Hedger.Config.HostSpec
     Hedger.ConfigSpec
     Hedger.Domain.PeriodSpec
     Hedger.Domain.TransactionSpec
@@ -172,6 +176,7 @@ test-suite hedger-backend-test
     Hedger.Interface.HTTP.APISpec
     Hedger.Interface.HTTP.Core.CommonSpec
     Hedger.Interface.HTTP.Endpoints.EventsSpec
+    Hedger.Interface.HTTP.StaticSpec
     Hedger.Runtime.ServerSpec
     Hedger.SyntheticTransactions
     Hedger.TestHelpers

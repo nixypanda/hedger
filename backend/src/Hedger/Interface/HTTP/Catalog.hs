@@ -2,6 +2,7 @@ module Hedger.Interface.HTTP.Catalog (
     CatalogHandlers (..),
     CatalogEntry (..),
     catalogApplication,
+    catalogApplicationWithFrontend,
 ) where
 
 import Data.Aeson qualified as Aeson
@@ -12,8 +13,10 @@ import Network.HTTP.Types qualified as HTTP
 import Network.Wai (Application)
 import Network.Wai qualified as Wai
 
-import Hedger.Config (LedgerId, ledgerIdText, mkLedgerId)
+import Hedger.Config (FrontendConfig, LedgerId, ledgerIdText, mkLedgerId)
 import Hedger.Interface.HTTP.Core.Errors (ErrorEnvelope (..), ErrorPayload (..))
+import Hedger.Interface.HTTP.Core.Middleware (requestIsApi)
+import Hedger.Interface.HTTP.Static (staticApplication)
 
 data CatalogEntry = CatalogEntry
     { ledgerId :: LedgerId
@@ -29,7 +32,30 @@ data CatalogHandlers = CatalogHandlers
     }
 
 catalogApplication :: Maybe LedgerId -> CatalogHandlers -> Application
-catalogApplication defaultLedger handlers request respond =
+catalogApplication defaultLedger = catalogApplicationWithFrontend defaultLedger Nothing
+
+catalogApplicationWithFrontend ::
+    Maybe LedgerId ->
+    Maybe FrontendConfig ->
+    CatalogHandlers ->
+    Application
+catalogApplicationWithFrontend defaultLedger frontend handlers request respond
+    | requestIsApi request =
+        apiApplication defaultLedger handlers request respond
+    | otherwise =
+        case frontend of
+            Nothing -> respond (apiOnlyNotFound request)
+            Just configuration -> staticApplication configuration request respond
+
+apiOnlyNotFound :: Wai.Request -> Wai.Response
+apiOnlyNotFound request =
+    Wai.responseLBS
+        HTTP.status404
+        [(HTTP.hContentType, "text/plain; charset=utf-8")]
+        (if request.requestMethod == HTTP.methodHead then "" else "Not found.\n")
+
+apiApplication :: Maybe LedgerId -> CatalogHandlers -> Application
+apiApplication defaultLedger handlers request respond =
     case Wai.pathInfo request of
         ["api", "v1", "health", "live"] ->
             getOnly $ respond (jsonResponse HTTP.status200 liveJson)

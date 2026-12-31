@@ -19,6 +19,7 @@ frontend-web/
     Pwa.elm                   # PWA lifecycle and install state
     Ports.elm                 # Elm ports
     main.js                   # Elm init, service worker, EventSource, install prompt
+    runtime-config.js         # runtime service-worker config helpers
     main.css                  # document shell, safe-area, app shell, shared CSS
     Component/
       Analysis.elm            # shared analytics report host
@@ -108,10 +109,15 @@ frontend-web/
         Timeline.elm          # timeline charts and selected-period detail
         Types.elm             # shared analytics presentation types
   tests/
+  test/
+    runtime-config.test.mjs   # runtime config and registration flag tests
+    service-worker.test.mjs   # Node service-worker and cleanup-worker tests
   review/                     # elm-review configuration
   public/
     manifest.webmanifest      # PWA manifest
-    sw.js                     # service worker
+    sw.js                     # service worker (X-Hedger-App-gated caching)
+    sw-cleanup.js             # cleanup worker served when serviceWorker=false
+    hedger-config.js          # development fallback runtime config
     icon.svg
   scripts/                    # check-ui-boundary.mjs
   elm.json
@@ -427,19 +433,50 @@ new one after 5 seconds and refreshes the page once it connects.
 
 The frontend is a Progressive Web App:
 
+- `index.html` loads `/hedger-config.js` before the app module. In production the
+  backend generates that file as
+  `window.__HEDGER_CONFIG__ = {"serviceWorker": <bool>};`; the checked-in
+  `public/hedger-config.js` is the development fallback. `main.js` reads
+  `serviceWorker` from this runtime config.
 - `public/manifest.webmanifest` — standalone display mode, `/` start
   URL, Hedger identity.
 - `public/sw.js` — service worker with app-shell caching of static assets, SPA
-  fallback for navigation, and `/api/*` bypass (API responses are never cached).
-  Only a successful, non-redirected HTML response replaces the offline shell.
-- `main.js` registers the service worker in production and unregisters/caches-
-  clears it in development.
+  fallback for navigation, and `/api`, `/api/*`, and `/hedger-config.js` bypass.
+  Business data and API responses are never cached. Only `200`, non-redirected
+  responses carrying the backend's `X-Hedger-App: 1` header are cacheable, so an
+  edge login page, redirect, or error page cannot replace the offline shell or
+  cached assets. Precache is best effort and skips non-cacheable responses;
+  navigation is network-first with the cached shell as offline fallback, hashed
+  immutable `/assets/` files are cache-first, and other cacheable static
+  responses are network-first with cache fallback. Only a cacheable HTML
+  response replaces the offline shell; cleanup deletes only `hedger-*` caches.
+- `public/sw-cleanup.js` is served as `/sw.js` when `serviceWorker` is `false`:
+  it skips waiting, deletes `hedger-*` caches, claims clients, and unregisters
+  itself. `main.js` skips registering the normal service worker when runtime
+  config disables it, allowing an existing browser registration to transition
+  cleanly through the cleanup worker. The Nix frontend package includes
+  `sw-cleanup.js`; a custom frontend root without `<root>/sw-cleanup.js` fails
+  configuration/startup when `serviceWorker` is disabled.
+- `main.js` registers the service worker in production unless runtime config
+  disables it, and unregisters registrations while clearing `hedger-*` caches in
+  development.
 - `Pwa.elm` models service-worker state (installing, update-ready, controlling)
   and install-hint state; `Chrome` passes the corresponding notices to
   `View.Chrome`, which renders them as top-edge fixed-position notices. Page
   and query errors use bottom-edge fixed-position notices above the bottom
   navigation. Service-worker update prompts offer Update and Later; Later hides
   the prompt until the next update-ready event.
+- **Security and authentication.** Set `serviceWorker = false` when the edge
+  proxy uses Basic Auth or forward auth. Caching the app shell or assets can
+  serve stale unauthenticated content or interfere with auth/logout flows; the
+  cleanup worker unregisters an existing worker and clears its caches during the
+  transition. Cached frontend responses are still gated by `X-Hedger-App`, and
+  API/SSE traffic is always live.
+- **Cache policy.** The backend sends `Cache-Control: no-cache` for `/`,
+  `/index.html`, `/sw.js`, `/hedger-config.js`, and all non-hashed static files,
+  and `Cache-Control: public, max-age=31536000, immutable` for hashed `/assets/`
+  files. The service worker's app-shell cache is separate and remains limited to
+  `hedger-*` entries.
 
 Offline support is limited to the app shell. Business data is not cached across
 sessions.
@@ -542,7 +579,12 @@ Skeletons match the target layout.
 
 ## Testing
 
-Elm tests live in `frontend-web/tests/`:
+Elm tests live in `frontend-web/tests/`. Node tests live in
+`frontend-web/test/`: `runtime-config.test.mjs` covers the injected runtime
+config and service-worker registration decision, and
+`service-worker.test.mjs` covers caching gated by `X-Hedger-App`, cache policy,
+and the cleanup worker. `npm test` runs both `elm-test` and the Node tests;
+`npm run test:sw` runs only the Node tests.
 
 ```text
 tests/
@@ -576,7 +618,8 @@ Or directly:
 cd frontend-web && npm run dev      # dev server
 cd frontend-web && npm run build    # production build
 cd frontend-web && npm run check    # boundary, format, compile, review, tests
-cd frontend-web && npm test         # elm-test
+cd frontend-web && npm test         # elm-test + Node runtime-config/service-worker tests
+cd frontend-web && npm run test:sw  # Node runtime-config/service-worker tests only
 cd frontend-web && npm run review   # elm-review
 cd frontend-web && npm run format   # elm-format
 ```

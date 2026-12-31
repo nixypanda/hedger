@@ -245,6 +245,7 @@ catalogRoutes = do
                         ]
                 , listenAddress = "127.0.0.1"
                 , listenPort = configuration.listenPort
+                , frontend = Nothing
                 }
         app =
             makeCatalogApplication
@@ -323,6 +324,7 @@ partialReadiness = do
                 , ledgers = Map.fromList [(healthyId, healthyLedger), (missingId, missingLedger)]
                 , listenAddress = "127.0.0.1"
                 , listenPort = configuration.listenPort
+                , frontend = Nothing
                 }
         app =
             makeCatalogApplication
