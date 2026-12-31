@@ -17,6 +17,10 @@ files may add to or override them within their directory.
     `test-backend`, `check-backend-format`).
   - Frontend only: `just check-frontend` (or narrower subsets like
     `check-frontend-format`, `check-frontend-line-length`).
+  - NixOS modules/deployment: `just check-nix` (lightweight evaluation of
+    `deploy/module.nix`, `deploy/nginx.nix`, `deploy/check.nix`, and
+    `deploy/example-ledger.nix`; it is also exposed as
+    `checks.<system>.nixos-modules` for `nix flake check`).
   Run the full repository-mandated `just check` before handing work back, or
   when changes span multiple projects.
 - Do not use `nix flake check` as the inner development loop. Its checks run in

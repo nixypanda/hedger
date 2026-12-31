@@ -31,6 +31,10 @@ format: format-backend format-frontend format-nix
 # Check both projects and the shared journal fixture.
 check: check-backend check-frontend
 
+# Evaluate the NixOS module checks without building a Linux system.
+check-nix:
+    nix build --no-link "path:.#checks.$(nix eval --raw --impure --expr builtins.currentSystem).nixos-modules"
+
 # Build the backend.
 [working-directory("backend")]
 build-backend:

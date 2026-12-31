@@ -100,6 +100,7 @@
                   tasty-bench
                   uuid
                   wai
+                  wai-app-static
                   wai-extra
                   warp
                   yaml
@@ -156,6 +157,7 @@
               tasty-bench
               uuid
               wai
+              wai-app-static
               wai-extra
               warp
               yaml
@@ -183,8 +185,9 @@
           };
         in
         {
-          backend = backend;
+          inherit backend;
           frontend = frontendFor system;
+          nixos-modules = import ./deploy/check.nix { inherit self nixpkgs system; };
           workspace =
             pkgs.runCommand "hedger-workspace-check"
               {
@@ -220,5 +223,6 @@
       );
 
       nixosModules.default = import ./deploy/module.nix { inherit self; };
+      nixosModules.nginx = import ./deploy/nginx.nix { inherit self; };
     };
 }
