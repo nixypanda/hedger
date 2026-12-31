@@ -1,5 +1,6 @@
 import "./main.css";
 import { Elm } from "./Main.elm";
+import { wireServiceWorkerPorts } from "./service-worker.js";
 
 const CONFIG_KEY = "hedger-preferences-v1";
 const readSaved = () => {
@@ -34,20 +35,14 @@ if (!import.meta.env.PROD && "serviceWorker" in navigator) {
     caches.keys().then((keys) => keys.filter((key) => key.startsWith("hedger-")).forEach((key) => caches.delete(key)));
   }
 }
-app.ports.registerServiceWorker.subscribe(() => {
-  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
-  navigator.serviceWorker.register("/sw.js").then((registration) => {
-    if (registration.waiting) { waitingWorker = registration.waiting; app.ports.swStatus.send("update-ready"); }
-    registration.addEventListener("updatefound", () => {
-      const worker = registration.installing;
-      worker?.addEventListener("statechange", () => {
-        if (worker.state === "installed" && navigator.serviceWorker.controller) { waitingWorker = worker; app.ports.swStatus.send("update-ready"); }
-        else app.ports.swStatus.send(worker.state);
-      });
-    });
-  });
+wireServiceWorkerPorts({
+  registerServiceWorkerPort: app.ports.registerServiceWorker,
+  swStatusPort: app.ports.swStatus,
+  navigatorObject: navigator,
+  isProd: import.meta.env.PROD,
+  onWaiting: (worker) => { waitingWorker = worker; },
+  onReload: () => location.reload(),
 });
-navigator.serviceWorker?.addEventListener("controllerchange", () => { app.ports.swStatus.send("controllerchange"); location.reload(); });
 app.ports.skipWaiting.subscribe(() => waitingWorker?.postMessage({ type: "SKIP_WAITING" }));
 
 let deferredPrompt;

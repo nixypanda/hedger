@@ -5,13 +5,14 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "check": "npm run check:ui-boundary && elm-format src tests --validate && elm make src/Main.elm --output=/dev/null && npm run review && elm-test",
+    "check": "npm run check:ui-boundary && elm-format src tests --validate && elm make src/Main.elm --output=/dev/null && npm run review && npm test",
     "check:ui-boundary": "node scripts/check-ui-boundary.mjs",
     "dev": "vite",
     "format": "elm-format src tests --yes",
     "preview": "vite preview",
     "review": "elm-review",
-    "test": "elm-test"
+    "test": "elm-test && npm run test:sw",
+    "test:sw": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "elm": "0.19.2-0",
